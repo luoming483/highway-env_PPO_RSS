@@ -5,7 +5,7 @@ References:
     for Lane Change in Mixed Traffic. IEEE Access.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, Tuple
 
 

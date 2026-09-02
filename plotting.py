@@ -1,7 +1,7 @@
 """Paper-quality plotting for PPO + RSS experiment results."""
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import matplotlib
 import matplotlib.pyplot as plt

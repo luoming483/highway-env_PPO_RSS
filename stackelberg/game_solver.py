@@ -12,8 +12,8 @@ Simplified from the paper's MPC+GA bi-level optimization to discrete
 candidate enumeration for real-time highway-env integration.
 """
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -21,7 +21,6 @@ from scene_utils import check_lane_exists
 
 from .config import DRIVING_STYLE_WEIGHTS, GameConfig
 from .trajectory_predictor import (
-    TrajectoryPoint,
     VehicleState,
     predict_ev_candidate,
     predict_hv_response,
@@ -219,12 +218,13 @@ class StackelbergSolver:
         weights = DRIVING_STYLE_WEIGHTS[style]
         horizon = config.prediction_horizon
 
-        # Generate EV trajectory for this candidate
-        ev_lateral = 0
-        if ev_candidate.lateral != 0:
-            pass  # EV's lateral position doesn't affect HV calculation much
-
-        # EV simplified trajectory (longitudinal only for HV interaction)
+        # EV predicted trajectory for HV interaction.
+        # Always uses lateral_action=STAY because HV's utility depends
+        # on longitudinal interaction (gap, TTC, speed), not on EV's
+        # lateral trajectory.  EV's lane-change proposal affects HV
+        # through the longitudinal acceleration candidate, and the
+        # lane-offset in _get_vehicles_for_lane already places HV in
+        # the correct target lane relative to EV.
         ev_traj = predict_ev_candidate(
             ev_state=self._last_ev_state,
             longitudinal_accel=ev_candidate.accel,
@@ -342,18 +342,22 @@ class StackelbergSolver:
         config = self.config
         ego = env.unwrapped.vehicle
         ego_lane = ego.lane_index
-        num_lanes = len(ego_lane) if isinstance(ego_lane, (list, tuple)) else 4
+        road = env.unwrapped.road
 
         # Store EV state for trajectory prediction
         self._last_ev_state = self._extract_vehicle_state(ego)
-        road = env.unwrapped.road
 
-        # Get road dimensions
+        # Get road dimensions and actual lane count
         graph = road.network.graph
         all_lanes = []
+        num_lanes = 0
         for start in graph:
             for end in graph.get(start, {}):
-                all_lanes.extend(graph[start][end])
+                lanes = graph[start][end]
+                all_lanes.extend(lanes)
+                num_lanes = max(num_lanes, len(lanes))
+        if num_lanes == 0:
+            num_lanes = 4
         self._lane_width = float(all_lanes[0].width) if all_lanes else 4.0
 
         current_lane_id = ego_lane[2] if len(ego_lane) > 2 else 0
@@ -376,8 +380,13 @@ class StackelbergSolver:
                 # Can't access target lane
                 continue
 
-            # Classify RV driving style
-            rv_id = id(rv_target._raw_position) if hasattr(rv_target, '_raw_position') and rv_target is not None else 0
+            # Classify RV driving style — use position-based hash as
+            # stable vehicle identifier (VehicleState is a dataclass
+            # without access to the original highway-env vehicle object).
+            if rv_target is not None:
+                rv_id = hash((round(rv_target.x, 1), round(rv_target.y, 1), round(rv_target.vx, 1)))
+            else:
+                rv_id = 0
             style = self._classify_driving_style(rv_target, rv_id)
 
             # If there's an RV, solve for HV best response

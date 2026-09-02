@@ -1,7 +1,6 @@
 """Metrics collection for PPO + RSS training runs."""
 
 import time
-from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -227,8 +226,6 @@ class MetricsCollector(BaseCallback):
 
     def run_final_evaluation(self, eval_env_builder) -> None:
         """Run a more thorough final evaluation on a fresh env."""
-        import gymnasium as gym
-
         env = eval_env_builder()
         rewards_list: List[float] = []
         collisions = 0

@@ -12,14 +12,11 @@ Controls:
 """
 
 import argparse
-import sys
 import time
-from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
+from model_utils import find_model, resolve_model_path
 from moe_hybrid import HybridExpert, make_env
 
 # Terminal colors
@@ -36,18 +33,6 @@ EXPERT_COLORS = {"rss_emergency": RED, "stackelberg": CYAN, "ppo_rss": GREEN}
 
 # Separator line
 SEP = "-" * 120
-
-
-def _find_ppo_model(seed: int = 42) -> str:
-    candidates = [
-        Path("results/models/test_lc_phased_v3_seed42/final_model.zip"),
-        Path("results/models/our_method_seed42/final_model.zip"),
-        Path("runs/20260615_163841/models/our_method_seed42/final_model.zip"),
-    ]
-    for p in candidates:
-        if p.exists():
-            return str(p.resolve())
-    raise FileNotFoundError(f"No PPO model found for seed {seed}")
 
 
 def clear_screen():
@@ -89,6 +74,7 @@ def run_visualization(hybrid, base_env, flat_env, fps: int = 15, seed: int = Non
         while True:
             # Keyboard input (Windows)
             import msvcrt
+            single_step = False
             if msvcrt.kbhit():
                 ch = msvcrt.getch().lower()
                 if ch in (b' ', b'\r'):
@@ -98,12 +84,12 @@ def run_visualization(hybrid, base_env, flat_env, fps: int = 15, seed: int = Non
                     if paused:
                         print(f"  Press [S] to single-step, [Space] to resume, [Q] to quit")
                 elif ch == b's' and paused:
-                    pass  # single step: skip the sleep, do one iteration
+                    single_step = True
                 elif ch in (b'q', b'\x1b'):
                     print(f"\n  {YELLOW}[QUIT by user]{RESET}")
                     break
 
-            if paused and not (msvcrt.kbhit() and msvcrt.getch().lower() == b's'):
+            if paused and not single_step:
                 time.sleep(0.05)
                 continue
 
@@ -195,6 +181,8 @@ def main():
                         help="Path to PPO model .zip")
     parser.add_argument("--seed", type=int, default=42,
                         help="PPO model seed (default: 42)")
+    parser.add_argument("--experiment", type=str, default="our_method",
+                        help="Experiment name used for automatic model lookup")
     parser.add_argument("--env-seed", type=int, default=None,
                         help="Environment random seed")
     parser.add_argument("--vehicles", type=int, default=20,
@@ -209,7 +197,11 @@ def main():
                         help="Disable pygame window (terminal-only)")
     args = parser.parse_args()
 
-    model_path = args.model or _find_ppo_model(args.seed)
+    model_path = str(
+        resolve_model_path(args.model)
+        if args.model
+        else find_model(args.experiment, args.seed)
+    )
     env_seed = args.env_seed if args.env_seed is not None else args.seed
 
     print(f"PPO model: {model_path}")

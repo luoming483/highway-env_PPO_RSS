@@ -15,14 +15,13 @@ Key mechanisms:
     - Rate limiting: smooth acceleration commands via jerk limiting
 """
 
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
-from scene_utils import check_lane_exists, get_lane_longitudinal
+from scene_utils import check_lane_exists
 
 from .config import GameConfig
 

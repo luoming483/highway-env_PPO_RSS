@@ -28,7 +28,7 @@ from typing import Dict, List
 
 import numpy as np
 
-from .config import DRIVING_STYLE_WEIGHTS, GameConfig
+from .config import GameConfig
 from .trajectory_predictor import TrajectoryPoint, VehicleState, compute_ttc_gap
 
 

@@ -20,7 +20,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from .config import GameConfig
-from .fsm_executor import ACTION_IDLE, FSMExecutor, FSMState
+from .fsm_executor import FSMExecutor, FSMState
 from .game_solver import GameResult, StackelbergSolver
 
 

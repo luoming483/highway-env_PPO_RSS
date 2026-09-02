@@ -2,7 +2,7 @@
 
 import argparse
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict
 
 import gymnasium as gym
 import highway_env  # noqa: F401
@@ -10,7 +10,8 @@ import numpy as np
 from gymnasium.wrappers import FlattenObservation
 from stable_baselines3 import PPO
 
-from config import ENV_CONFIG, ENV_ID, MODEL_DIR, N_EVAL_EPISODES, RSS_CONFIG, SEEDS
+from config import ENV_CONFIG, ENV_ID, N_EVAL_EPISODES, RSS_CONFIG, SEEDS
+from model_utils import find_model, resolve_model_path
 from rss import RSSConfig, RSSSafetyWrapper
 
 
@@ -23,18 +24,14 @@ def evaluate_model(
 ) -> Dict:
     rss_config = RSSConfig(**RSS_CONFIG) if use_rss else None
 
+    resolved = resolve_model_path(model_path)
+    model = PPO.load(str(resolved), device=device)
+    print(f"[Loaded] {resolved}")
+
     env = gym.make(ENV_ID, config=ENV_CONFIG, render_mode=None)
     if rss_config is not None:
         env = RSSSafetyWrapper(env, rss_config=rss_config)
     env = FlattenObservation(env)
-
-    resolved = model_path
-    if not resolved.exists():
-        if resolved.suffix != ".zip" and (resolved.with_suffix(".zip")).exists():
-            resolved = resolved.with_suffix(".zip")
-
-    model = PPO.load(str(resolved), device=device)
-    print(f"[Loaded] {resolved}")
 
     rewards_list = []
     collisions = 0
@@ -96,7 +93,9 @@ def evaluate_model(
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate a trained PPO model on highway-env.")
     parser.add_argument("--model-path", type=str, default=None,
-                        help="Path to model zip file.")
+                        help="Path to model zip file; auto-detected when omitted.")
+    parser.add_argument("--experiment", type=str, default="our_method",
+                        help="Experiment name used for automatic model lookup.")
     parser.add_argument("--episodes", type=int, default=N_EVAL_EPISODES)
     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "auto", "cuda"])
     parser.add_argument("--rss", action="store_true", help="Enable RSS safety shield during evaluation.")
@@ -107,9 +106,9 @@ def parse_args():
 if __name__ == "__main__":
     args = parse_args()
     if args.model_path is None:
-        model_path = Path(MODEL_DIR) / "ppo_highway_sb3_final"
+        model_path = find_model(args.experiment, args.seed)
     else:
-        model_path = Path(args.model_path)
+        model_path = resolve_model_path(args.model_path)
     evaluate_model(
         model_path=model_path,
         n_episodes=args.episodes,

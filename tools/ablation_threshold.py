@@ -20,7 +20,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List
 
 import gymnasium as gym
 import highway_env  # noqa: F401
@@ -30,11 +30,12 @@ from gymnasium.wrappers import FlattenObservation
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import RSS_CONFIG
+from model_utils import find_model
 from rss import RSSConfig, RSSSafetyWrapper
 from scene_utils import compute_front_ttc_gap
 from stackelberg.config import GameConfig
 from stackelberg.expert import StackelbergExpert
-from moe_hybrid import HybridExpert, MoEGate, SceneFeatures
+from moe_hybrid import HybridExpert
 
 # ---- Variant configs ----
 
@@ -244,7 +245,7 @@ def run_moe_hybrid(env, flat_env, hybrid, max_steps: int = 200) -> EvalResult:
 def main():
     from stable_baselines3 import PPO
 
-    model_path = str(Path("runs/20260615_163841/models/our_method_seed42/final_model.zip").resolve())
+    model_path = str(find_model("our_method", 42))
     ppo_model = PPO.load(model_path, device="cpu")
 
     densities = [("sparse", 0.8), ("medium", 1.2), ("dense", 1.5)]

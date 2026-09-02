@@ -3,13 +3,10 @@
 Single source of truth for: lane existence, longitudinal position, blocked
 detection, density classification, TTC/gap computation.
 
-All modules (rss/, stackelberg/, moe_hybrid.py, train.py, tools/) import from here.
+All modules (rss/, stackelberg/, moe_hybrid.py, ppo/, tools/) import from here.
 """
 
 from typing import Tuple
-
-import numpy as np
-
 
 def check_lane_exists(road, lane_index: Tuple) -> bool:
     """Check if a lane index is valid in the road network."""

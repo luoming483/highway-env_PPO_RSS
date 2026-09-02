@@ -47,18 +47,21 @@
 
 ```text
 PPO_SB3/
-├── config.py              # 中心配置：环境、PPO超参、RSS参数、实验组定义
-├── train.py               # PPO 训练函数：建环境、课程学习、训练、保存模型
-├── evaluate.py            # 模型评估：加载模型、多回合评估、输出指标
-├── metrics.py             # 训练指标采集：MetricsCollector 回调 + TrainingMetrics
-├── experiment.py          # 实验编排入口：多实验组×多种子、保存JSON、生成绑图
-├── plotting.py            # 论文级 matplotlib 绑图（6 张对比图）
-├── moe_hybrid.py          # 混合专家顶层整合：门控 + 三专家决策（研究内容三）
-├── sweep_lc_reward.py     # 换道奖励超参扫描
+├── config.py              # 单一配置源：环境、PPO、RSS、实验组、输出路径
+├── model_utils.py         # 在 results/ 与 runs/ 中统一发现 PPO 模型
+├── experiment.py          # 实验编排入口：实验组×种子、保存 JSON、生成图表
+├── evaluate.py            # PPO/PPO+RSS 多回合评估入口
+├── metrics.py             # SB3 训练与评估指标回调
+├── plotting.py            # 论文级训练结果图表
+├── scene_utils.py         # RSS、Stackelberg、MoE 共用场景解析函数
+├── moe_hybrid.py          # 双专家门控、融合决策与批量评估
+├── moe_visualize.py       # MoE 交互式可视化
 │
-├── ppo/                   # PPO 可视化模块
+├── ppo/                   # PPO+RSS 专家
 │   ├── __init__.py
-│   └── visualize.py       # pygame/console 可视化已训练 PPO+RSS 策略
+│   ├── train.py           # 环境构建、课程学习、训练与模型保存
+│   ├── wrappers.py        # 奖励塑形与定向探索 Wrapper
+│   └── visualize.py       # 已训练 PPO+RSS 策略可视化
 │
 ├── rss/                   # RSS 安全屏蔽模块
 │   ├── __init__.py
@@ -72,25 +75,24 @@ PPO_SB3/
 │   ├── game_solver.py           # Stackelberg 均衡求解器
 │   ├── fsm_executor.py          # 4 状态 FSM + 安全门控 + 冷却延时
 │   ├── expert.py                # 顶层专家：Game → FSM → Action
-│   ├── visualize.py             # Stackelberg 决策可视化
-│   ├── test_expert.py           # 冒烟测试
-│   └── test_units.py            # 单元测试
+│   └── visualize.py             # Stackelberg 决策可视化
 │
-├── tools/                 # 工具脚本集
+├── tests/                 # 单元测试与环境集成冒烟测试
+│   ├── test_stackelberg_units.py
+│   └── test_stackelberg_smoke.py
+│
+├── tools/                 # 可复现实验与结果处理脚本
 │   ├── compare_experts.py      # 多专家对比（Stackelberg vs IDM vs Random vs PPO+RSS）
 │   ├── ablation_threshold.py   # 阈值消融实验（FSM vs RSS 参数敏感性）
-│   ├── plot_ablation.py        # 消融实验绑图
-│   ├── plot_moe_results.py     # MoE 结果 SCI 级绑图
-│   ├── diagnose_blocked.py     # Blocked 状态诊断
-│   ├── test_lc_training.py     # 换道训练验证
-│   ├── test_wrapper_debug.py   # ForceExplore wrapper 调试
-│   ├── _debug_trace.py         # 单种子决策时间线调试
-│   └── _test_collision.py      # 多种子碰撞测试
+│   ├── plot_ablation.py        # 消融实验绘图
+│   ├── plot_moe_results.py     # MoE 结果 SCI 级绘图
+│   └── sweep_moe_params.py     # MoE 门控参数扫描
 │
-├── runs/                  # 实验输出（时间戳命名）
-├── results/               # 历史实验结果
-├── results_v1_30k/        # v1 版本实验结果
+├── runs/                  # 版本化实验输出（Git 忽略）
+├── results/               # 临时/兼容输出（Git 忽略）
+├── requirements.txt
 ├── README.md
+├── AGENTS.md
 └── CLAUDE.md
 ```
 
@@ -101,8 +103,7 @@ Python 3.10+，推荐使用 Anaconda 环境：
 ```bash
 conda create -n ppo_main python=3.10
 conda activate ppo_main
-pip install stable-baselines3 gymnasium highway-env numpy matplotlib torch
-pip install tensorboard  # 可选，用于查看训练日志
+pip install -r requirements.txt
 ```
 
 ## 快速开始
@@ -132,8 +133,8 @@ D:\anaconda\envs\ppo_main\python.exe experiment.py --experiments our_method --se
 # pygame 窗口（默认）
 D:\anaconda\envs\ppo_main\python.exe ppo/visualize.py --seed 42 --vehicles 20
 
-# 控制台诊断模式
-D:\anaconda\envs\ppo_main\python.exe ppo/visualize.py --render console
+# 仅终端输出，不打开 pygame
+D:\anaconda\envs\ppo_main\python.exe ppo/visualize.py --no-render
 ```
 
 ### 运行 MoE 混合专家
@@ -145,7 +146,8 @@ D:\anaconda\envs\ppo_main\python.exe moe_hybrid.py --seed 42 --vehicles 20 --dur
 ### 运行 Stackelberg 专家测试
 
 ```bash
-D:\anaconda\envs\ppo_main\python.exe -m stackelberg.test_expert
+D:\anaconda\envs\ppo_main\python.exe -m tests.test_stackelberg_units
+D:\anaconda\envs\ppo_main\python.exe -m tests.test_stackelberg_smoke
 ```
 
 ## 各模块说明
@@ -154,6 +156,8 @@ D:\anaconda\envs\ppo_main\python.exe -m stackelberg.test_expert
 
 PPO 算法训练的驾驶策略，使用 DiscreteMetaAction（5 个离散动作：左转、保持、右转、加速、减速）。训练时可选 RSS 安全屏蔽 + 课程学习 + Blocked 惩罚 + 强制探索。
 
+- `ppo/train.py` — 单次训练流程、课程阶段编排和环境构建。
+- `ppo/wrappers.py` — 训练期奖励塑形与定向换道探索，避免训练逻辑与 Wrapper 实现耦合。
 - `ppo/visualize.py` — 加载训练好的模型，通过 pygame 窗口或终端模式观察决策行为，实时显示速度、TTC、车距、RSS 干预状态。
 
 ### rss/ — RSS 安全屏蔽
@@ -176,7 +180,7 @@ RSS（Responsibility-Sensitive Safety）是 Mobileye 提出的数学安全模型
 4. **安全门控** — TTC/间距校验，必要时否决博弈输出
 5. **指令平滑** — EMA 滤波 + 变化率限制，消除高频抖动
 
-测试：`D:\anaconda\envs\ppo_main\python.exe -m stackelberg.test_expert`
+测试：`D:\anaconda\envs\ppo_main\python.exe -m tests.test_stackelberg_smoke`
 
 ### tools/ — 工具脚本
 
@@ -185,12 +189,8 @@ RSS（Responsibility-Sensitive Safety）是 Mobileye 提出的数学安全模型
 | `compare_experts.py` | 四种专家（Stackelberg / IDM / Random / PPO+RSS）多密度对比 |
 | `ablation_threshold.py` | 阈值消融：FSM 放松 vs RSS 收紧，验证 MoE 优势来自架构还是参数 |
 | `plot_ablation.py` | 消融实验 4 张对比图 |
-| `plot_moe_results.py` | MoE 混合专家 SCI 论文级绑图 |
-| `diagnose_blocked.py` | 诊断 Blocked 状态触发频率 |
-| `test_lc_training.py` | 换道训练参数验证 |
-| `test_wrapper_debug.py` | ForceExplore wrapper 行为调试 |
-| `_debug_trace.py` | 单种子决策时间线逐帧追踪 |
-| `_test_collision.py` | 多种子碰撞率批量测试 |
+| `plot_moe_results.py` | MoE 混合专家 SCI 论文级绘图 |
+| `sweep_moe_params.py` | 批量扫描 MoE 门控阈值并保存原始结果 |
 
 ## 实验设计
 
@@ -315,6 +315,6 @@ tensorboard --logdir runs/<timestamp>/logs
 ## 注意事项
 
 - 完整实验（4 组 × 5 种子 × 200k 步）耗时较长，建议先跑 smoke test：`--experiments our_method --seeds 42 --timesteps 5000`
-- `results/` 和 `results_v1_30k/` 是历史输出目录，当前训练默认输出到 `runs/<timestamp>/`
-- `ppo/visualize.py` 和 `moe_hybrid.py` 依赖已训练的 PPO 模型，默认路径为 `runs/20260615_163841/models/our_method_seed42/final_model.zip`
+- `runs/` 和 `results/` 是本地输出目录，不纳入 Git；当前训练默认输出到 `runs/<timestamp>/`
+- `evaluate.py`、`ppo/visualize.py`、`moe_hybrid.py` 与相关工具会自动选择 `results/models/` 或最新 `runs/<timestamp>/models/` 中匹配实验名和种子的模型，也可显式指定模型路径
 - 所有 tools/ 脚本从项目根目录运行，自动通过 `sys.path` 定位 `config.py` 和各模块

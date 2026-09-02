@@ -1,7 +1,7 @@
 """Unit tests for Stackelberg game solver and FSM executor.
 
 Usage:
-    D:\\anaconda\\envs\\ppo_main\\python.exe -m stackelberg.test_units
+    D:\\anaconda\\envs\\ppo_main\\python.exe -m tests.test_stackelberg_units
 """
 
 import math
@@ -10,15 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import numpy as np
-
 from stackelberg.config import DRIVING_STYLE_WEIGHTS, GameConfig
 from stackelberg.fsm_executor import (
-    ACTION_FASTER,
-    ACTION_IDLE,
-    ACTION_LEFT,
-    ACTION_RIGHT,
-    ACTION_SLOWER,
     FSMExecutor,
     FSMState,
     FSMSafetyGate,

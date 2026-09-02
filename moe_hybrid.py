@@ -19,10 +19,8 @@ Usage:
 """
 
 import argparse
-import sys
 import time
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 import gymnasium as gym
@@ -32,6 +30,7 @@ from gymnasium.wrappers import FlattenObservation
 from stable_baselines3 import PPO
 
 from config import RSS_CONFIG
+from model_utils import find_model, resolve_model_path
 from rss import RSSConfig, check_rss_safety
 from scene_utils import check_lane_exists, check_ego_blocked, classify_density
 from stackelberg.config import GameConfig
@@ -169,10 +168,14 @@ class MoEGate:
         ttc_emergency: float = 3.0,
         cost_improvement_threshold: float = 0.10,
         min_speed_for_lc: float = 5.0,
+        hysteresis_steps: int = 8,
+        rescue_cooldown_steps: int = 3,
     ):
         self.ttc_emergency = ttc_emergency
         self.cost_improvement_threshold = cost_improvement_threshold
         self.min_speed_for_lc = min_speed_for_lc
+        self.hysteresis_steps = hysteresis_steps
+        self.rescue_cooldown_steps = rescue_cooldown_steps
         self._prev_expert: str = "ppo_rss"
         self._stackelberg_streak: int = 0  # hysteresis counter
         self._stackelberg_lc_count: int = 0  # LCs executed in current streak
@@ -252,7 +255,7 @@ class MoEGate:
         # safe gap and execute the lane change maneuver.
         hysteresis = (
             self._prev_expert == "stackelberg"
-            and self._stackelberg_streak < 8
+            and self._stackelberg_streak < self.hysteresis_steps
         )
 
         if solver_recommends or blocked_rescue or hysteresis:
@@ -288,7 +291,7 @@ class MoEGate:
         # If Stackelberg streak ended without any LC (failed rescue),
         # brief cooldown to prevent instant re-trigger oscillation.
         if self._prev_expert == "stackelberg" and self._stackelberg_lc_count == 0:
-            self._rescue_cooldown = 3
+            self._rescue_cooldown = self.rescue_cooldown_steps
         elif self._rescue_cooldown > 0:
             self._rescue_cooldown -= 1
 
@@ -532,16 +535,18 @@ def make_env(
         Use base_env for Stackelberg (FSM provides safety).
         Use flat_env for PPO inference (RSS checked inside HybridExpert.decide).
     """
-    PPO_VEHICLES = 20  # PPO was trained with 20 vehicles
-    if vehicles != PPO_VEHICLES:
-        print(f"[WARN] PPO model was trained with {PPO_VEHICLES} vehicles, "
-              f"but {vehicles} requested. Using {PPO_VEHICLES} for PPO obs compatibility.")
-        vehicles = PPO_VEHICLES
+    PPO_VEHICLES = 20  # PPO was trained with 20 vehicles → obs dim must stay 140
+    obs_vehicles = PPO_VEHICLES  # observation vehicles_count: always 20 for PPO
+    scene_vehicles = vehicles     # actual scene vehicles: can vary for density eval
+
+    if scene_vehicles > PPO_VEHICLES:
+        print(f"[WARN] Scene has {scene_vehicles} vehicles but PPO obs only shows "
+              f"{PPO_VEHICLES}. Stackelberg sees all vehicles via raw env.")
 
     env_config = {
         "observation": {
             "type": "Kinematics",
-            "vehicles_count": vehicles,
+            "vehicles_count": obs_vehicles,
             "features": ["presence", "x", "y", "vx", "vy", "cos_h", "sin_h"],
             "absolute": False,
         },
@@ -550,7 +555,7 @@ def make_env(
             "target_speeds": [0, 5, 10, 15, 20, 25, 30],
         },
         "lanes_count": 4,
-        "vehicles_count": vehicles,
+        "vehicles_count": scene_vehicles,
         "vehicles_density": density,
         "duration": duration,
         "simulation_frequency": 8,
@@ -565,20 +570,6 @@ def make_env(
 
     flat_env = FlattenObservation(base_env)
     return base_env, flat_env
-
-
-# ============================================================
-# Auto-detect PPO model
-# ============================================================
-def _find_ppo_model(seed: int = 42, experiment: str = "our_method") -> str:
-    candidates = [
-        Path(f"runs/20260615_163841/models/{experiment}_seed{seed}/final_model.zip"),
-        Path(f"results/models/{experiment}_seed{seed}/final_model.zip"),
-    ]
-    for p in candidates:
-        if p.exists():
-            return str(p.resolve())
-    raise FileNotFoundError(f"No PPO model for seed={seed}, experiment={experiment}")
 
 
 # ============================================================
@@ -749,7 +740,11 @@ def main():
     args = parser.parse_args()
 
     # Resolve model path
-    model_path = args.model or _find_ppo_model(args.seed, args.experiment)
+    model_path = str(
+        resolve_model_path(args.model)
+        if args.model
+        else find_model(args.experiment, args.seed)
+    )
     print(f"PPO model: {model_path}")
 
     hybrid = HybridExpert(ppo_model_path=model_path)

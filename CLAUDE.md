@@ -6,7 +6,7 @@ Mixture-of-Experts (MoE) framework for autonomous driving on `highway-env`. Two 
 
 **Key files:**
 - `config.py` — centralized config: env, PPO params, RSS params, experiment definitions, seeds
-- `train.py` — single `run_training()` function, returns structured metrics dict
+- `ppo/train.py` — single `run_training()` function, returns structured metrics dict
 - `evaluate.py` — standalone model evaluation with RSS support
 - `experiment.py` — experiment orchestration: run all experiments x seeds, save JSON, generate plots
 - `metrics.py` — `MetricsCollector` callback + `TrainingMetrics` dataclass
@@ -17,11 +17,11 @@ Mixture-of-Experts (MoE) framework for autonomous driving on `highway-env`. Two 
 
 **Package structure:**
 - `rss/` — RSS safety shield module (`rss/shield.py`)
-- `ppo/` — PPO RL expert module (`ppo/visualize.py`)
+- `ppo/` — PPO RL expert module (`ppo/train.py`, `ppo/wrappers.py`, `ppo/visualize.py`)
 - `stackelberg/` — Stackelberg game + FSM expert module (研究内容一)
 - `tools/` — debugging and diagnostic utilities
 
-**Output structure:** `results/models/`, `results/plots/`, `results/data/`
+**Output structure:** versioned `runs/<timestamp>/{models,logs,data,plots}/` directories (Git-ignored)
 
 **Env:** `highway-fast-v0` with DiscreteMetaAction (5 actions: LANE_LEFT, IDLE, LANE_RIGHT, FASTER, SLOWER)
 
@@ -34,7 +34,7 @@ The thesis targets a Mixture-of-Experts (MoE) framework with two decision module
 | Component | Module | Status | Description |
 |-----------|--------|--------|-------------|
 | **Expert 1: Stackelberg+FSM** | `stackelberg/` | Implemented | Game-theoretic lane-change decisions with FSM governance (研究内容一) |
-| **Expert 2: PPO+RSS** | `train.py` + `rss/` | Implemented | RL speed optimization with RSS safety shield, RSS emergency braking is internal (研究内容二) |
+| **Expert 2: PPO+RSS** | `ppo/train.py` + `ppo/wrappers.py` + `rss/` | Implemented | RL speed optimization with RSS safety shield, RSS emergency braking is internal (研究内容二) |
 | **MoE Gate** | `moe_hybrid.py` | Implemented | Rule-based scene-adaptive gate: TTC<3s→emergency brake, LC beneficial→Stackelberg, else→PPO+RSS (研究内容三) |
 
 **Key insight:** RSS is NOT a standalone third expert. It is the safety layer embedded within the PPO+RSS expert. The MoE gate has three output tiers but ultimately switches between two experts — the "RSS Emergency" tier is Expert 2's internal safety mechanism, not a separate decision module.
@@ -54,8 +54,6 @@ stackelberg/
     fsm_executor.py          # 4-state FSM + safety gating + rate limiting (tech roadmap 2.1.2)
     expert.py                # Top-level expert: Game -> FSM -> Action (+ StackelbergWrapper)
     visualize.py             # Stackelberg decision visualization
-    test_expert.py           # Smoke tests
-    test_units.py            # Unit tests
 ```
 
 ### rss/ module
@@ -71,8 +69,12 @@ rss/
 ```
 ppo/
     __init__.py              # Package exports
+    train.py                 # PPO training and curriculum orchestration
+    wrappers.py              # Training-only reward shaping/exploration wrappers
     visualize.py             # Pygame + console visualization for trained PPO+RSS policy
 ```
+
+Tests live in `tests/test_stackelberg_units.py` and `tests/test_stackelberg_smoke.py`.
 
 ### tools/ module
 
@@ -82,11 +84,7 @@ tools/
     ablation_threshold.py    # Ablation: threshold sensitivity (FSM relaxed vs RSS tightened)
     plot_ablation.py         # Ablation experiment plots
     plot_moe_results.py      # MoE SCI-quality plots
-    diagnose_blocked.py      # Blocked condition diagnostic
-    test_lc_training.py      # Lane-change training validation
-    test_wrapper_debug.py    # ForceExplore wrapper debug
-    _debug_trace.py          # Single-seed decision timeline debugger
-    _test_collision.py       # Multi-seed collision test
+    sweep_moe_params.py      # MoE gate parameter sweep
 ```
 
 **MoE decision pipeline:** Perception → SceneFeatures extraction → MoE Gate (TTC check → LC check → default) → Expert action → RSS final validation → Action
@@ -139,7 +137,7 @@ Code reviewer for this MoE Highway project. Reviews for correctness, best practi
 - Key patterns to verify: gymnasium API compliance (obs, info tuple returns), proper use of `unwrapped` in wrappers, callback `_on_step` return values.
 - The `rss/shield.py` wrapper must correctly handle all 5 discrete actions and properly compute RSS distances.
 - In `metrics.py`, check that episode boundary detection is correct and eval metrics properly aggregate.
-- In `train.py`, verify seed setting covers random, numpy, and torch.
+- In `ppo/train.py`, verify seed setting covers random, numpy, and torch.
 - After reviewing: concise summary — what looks good, what's risky, concrete fix suggestions.
 
 ---
@@ -173,7 +171,7 @@ Architecture and design agent. Plans refactoring, new features, and structural i
 **Tools:** Read, Grep, Glob, Bash
 
 **Instructions:**
-- Current architecture: config.py is single source of truth -> train.py orchestrates training -> metrics.py collects data -> plotting.py visualizes -> experiment.py ties them together.
+- Current architecture: config.py is single source of truth -> ppo/train.py orchestrates training -> metrics.py collects data -> plotting.py visualizes -> experiment.py ties them together.
 - When designing new features:
   - Keep config.py as the central config hub.
   - New callbacks should extend `MetricsCollector` pattern in `metrics.py`.

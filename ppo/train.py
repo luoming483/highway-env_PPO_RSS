@@ -2,7 +2,6 @@
 
 import random
 import sys
-import time
 from copy import deepcopy
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -16,18 +15,12 @@ import torch as th
 from gymnasium.wrappers import FlattenObservation
 from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
-from stable_baselines3.common.evaluation import evaluate_policy
 
 from config import (
-    ACTION_LABELS,
-    BLOCKED_GAP_THRESHOLD,
-    BLOCKED_PENALTY,
-    BLOCKED_SPEED_RATIO,
     CURRICULUM_PHASES,
     ENV_CONFIG,
     ENV_ID,
     EVAL_FREQ_STEPS,
-    LC_ATTEMPT_BONUS,
     LOG_DIR,
     MODEL_DIR,
     N_ENVS,
@@ -38,9 +31,9 @@ from config import (
     RSS_CONFIG,
     TOTAL_TIMESTEPS,
 )
-from rss import RSSConfig, RSSSafetyWrapper
-from scene_utils import check_ego_blocked
 from metrics import MetricsCollector
+from ppo.wrappers import BlockedPenaltyWrapper, ForceExploreWrapper
+from rss import RSSConfig, RSSSafetyWrapper
 
 
 def _set_seed(seed: int) -> None:
@@ -48,93 +41,6 @@ def _set_seed(seed: int) -> None:
     np.random.seed(seed)
     th.manual_seed(seed)
     th.cuda.manual_seed_all(seed)
-
-
-class ForceExploreWrapper(gym.Wrapper):
-    """Informed exploration: only force LC when blocked behind a slow vehicle.
-
-    Checks blocked state (same condition as BlockedPenaltyWrapper) and only
-    overrides to LEFT/RIGHT when ego is actually stuck. This ensures the
-    agent associates LC actions with escaping blocked situations.
-    """
-
-    def __init__(self, env, explore_prob=0.50, explore_actions=(0, 2),
-                 decay_steps=100_000, gap_threshold=BLOCKED_GAP_THRESHOLD,
-                 speed_ratio=BLOCKED_SPEED_RATIO):
-        super().__init__(env)
-        self._explore_prob = explore_prob
-        self._explore_actions = explore_actions
-        self._decay_steps = decay_steps
-        self._gap_threshold = gap_threshold
-        self._speed_ratio = speed_ratio
-        self._step_count = 0
-
-    def _check_blocked(self):
-        blocked, _, _ = check_ego_blocked(self, self._gap_threshold, self._speed_ratio)
-        return blocked
-
-    def step(self, action):
-        self._step_count += 1
-        current_prob = self._explore_prob * max(0.0, 1.0 - self._step_count / self._decay_steps)
-
-        original_action = action
-        if int(action) not in self._explore_actions and np.random.random() < current_prob:
-            if self._check_blocked():
-                action = int(np.random.choice(self._explore_actions))
-
-        obs, reward, terminated, truncated, info = self.env.step(action)
-        if info is None:
-            info = {}
-        if int(original_action) != int(action):
-            info["force_explored"] = True
-            info["force_original_action"] = int(original_action)
-        return obs, reward, terminated, truncated, info
-
-    def reset(self, **kwargs):
-        return self.env.reset(**kwargs)
-
-
-class BlockedPenaltyWrapper(gym.Wrapper):
-    """Penalize staying blocked + reward lane-change attempts when blocked.
-
-    Must be placed ABOVE RSS in the wrapper chain (BlockedPenalty → RSS → BaseEnv)
-    so it can see the original action before RSS overrides it.
-
-    Negative reward per step when ego is close behind a slower front vehicle.
-    Positive reward for attempting LEFT/RIGHT while blocked.
-    """
-
-    def __init__(self, env, penalty=BLOCKED_PENALTY,
-                 gap_threshold=BLOCKED_GAP_THRESHOLD,
-                 speed_ratio=BLOCKED_SPEED_RATIO,
-                 lc_attempt_bonus=LC_ATTEMPT_BONUS):
-        super().__init__(env)
-        self._penalty = penalty
-        self._gap_threshold = gap_threshold
-        self._speed_ratio = speed_ratio
-        self._lc_bonus = lc_attempt_bonus
-
-    def _check_blocked(self):
-        blocked, _, _ = check_ego_blocked(self, self._gap_threshold, self._speed_ratio)
-        return blocked
-
-    def step(self, action):
-        is_blocked = self._check_blocked()
-        bonus = 0.0
-
-        if is_blocked:
-            bonus += self._penalty
-            if int(action) in (0, 2):  # LEFT or RIGHT
-                bonus += self._lc_bonus
-
-        obs, reward, terminated, truncated, info = self.env.step(action)
-
-        if bonus != 0.0:
-            reward = float(reward) + bonus
-            info["blocked"] = is_blocked
-            info["blocked_bonus"] = bonus
-
-        return obs, reward, terminated, truncated, info
 
 
 def _merge_env_config(overrides: Optional[Dict] = None) -> Dict:

@@ -21,7 +21,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import gymnasium as gym
 import highway_env  # noqa: F401
@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scene_utils import compute_front_ttc_gap
 from stackelberg import GameConfig, StackelbergExpert
+from model_utils import find_models
 
 # ---- Config ----
 SEEDS = [42, 123, 456, 789, 1024, 2048, 4096, 8192]
@@ -399,35 +400,8 @@ def print_gating_analysis(all_results: List[RunResult]):
 
 
 def _find_ppo_models() -> Dict[int, str]:
-    """Auto-detect trained PPO+RSS (our_method) models by seed.
-
-    Prefers the directory with more complete models to avoid mixing
-    models with different observation spaces (105 vs 140 dims).
-    """
-    candidates = [
-        Path("runs/20260615_163841/models"),
-        Path("results_v1_30k/models"),
-        Path("results/models"),
-    ]
-    best: Dict[int, str] = {}
-    for base in candidates:
-        if not base.exists():
-            continue
-        models: Dict[int, str] = {}
-        for d in sorted(base.iterdir()):
-            if not d.is_dir() or not d.name.startswith("our_method_seed"):
-                continue
-            try:
-                seed = int(d.name.replace("our_method_seed", ""))
-                model_path = d / "final_model.zip"
-                if model_path.exists():
-                    models[seed] = str(model_path.resolve())
-            except ValueError:
-                continue
-        # Prefer directory with more complete models
-        if len(models) >= len(best):
-            best = models
-    return best
+    """Auto-detect the newest trained PPO+RSS model for each seed."""
+    return {seed: str(path) for seed, path in find_models("our_method").items()}
 
 
 def main():

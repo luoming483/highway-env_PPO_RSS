@@ -1,98 +1,91 @@
 """Visualize trained PPO+RSS policy in highway-env with pygame.
 
 Usage:
-    # Default: latest our_method model with 20 vehicles
     D:\\anaconda\\envs\\ppo_main\\python.exe ppo/visualize.py
+    D:\\anaconda\\envs\\ppo_main\\python.exe ppo/visualize.py --density 1.5 --duration 60
+    D:\\anaconda\\envs\\ppo_main\\python.exe ppo/visualize.py --seed 789 --fps 10
+    D:\\anaconda\\envs\\ppo_main\\python.exe ppo/visualize.py --no-render
 
-    # Specify model and scenario
-    D:\\anaconda\\envs\\ppo_main\\python.exe ppo/visualize.py --seed 42 --vehicles 20 --duration 30
-
-    # Console-only diagnostic mode
-    D:\\anaconda\\envs\\ppo_main\\python.exe ppo/visualize.py --render console
+Controls:
+    Space / Enter  =  pause / resume
+    S              =  single-step (when paused)
+    Q / Esc        =  quit
 """
 
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import gymnasium as gym
 import highway_env  # noqa: F401
-import numpy as np
-
-# ---- Auto-detect latest PPO model ----
-def _find_best_model(seed: int = 42) -> str:
-    candidates = [
-        Path("runs/20260615_163841/models"),
-        Path("results_v1_30k/models"),
-        Path("results/models"),
-    ]
-    for base in candidates:
-        model_path = base / f"our_method_seed{seed}" / "final_model.zip"
-        if model_path.exists():
-            return str(model_path.resolve())
-    raise FileNotFoundError(f"No PPO model found for seed {seed}")
-
+from gymnasium.wrappers import FlattenObservation
+from model_utils import find_model, resolve_model_path
 
 # Terminal colors
-C_RESET = "\033[0m"
-C_RED = "\033[91m"
-C_GREEN = "\033[92m"
-C_YELLOW = "\033[93m"
-C_CYAN = "\033[96m"
-C_BOLD = "\033[1m"
-C_DIM = "\033[2m"
+RESET = "\033[0m"
+RED = "\033[91m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+CYAN = "\033[96m"
+BLUE = "\033[94m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+
+ACTION_NAMES = {0: "LEFT", 1: "IDLE", 2: "RIGHT", 3: "FASTER", 4: "SLOWER"}
+SEP = "-" * 110
 
 
-def run_pygame(env, model, fps_limit=15):
-    """Interactive pygame window with diagnostic output."""
+def run_visualization(model, env, fps: int = 15, seed: int = None):
+    """Run PPO+RSS with pygame window + color-coded terminal HUD."""
     from stable_baselines3 import PPO
 
     model_obj = PPO.load(model, device="cpu")
+    obs, _ = env.reset(seed=seed)
 
-    obs, _ = env.reset()
-    done = False
-    truncated = False
     step = 0
-    last_time = time.time()
-    frame_delay = 1.0 / fps_limit
+    paused = False
+    crashed = False
+    total_reward = 0.0
+    speed_seq = []
+    action_seq = []
+    rss_count = 0
+    ttc_seq = []
 
-    print("=" * 80)
-    print("PPO+RSS Policy — Visual Debug")
-    print("=" * 80)
-    print(f"Model: {model}")
-    print()
-    print("Controls (terminal):")
-    print("  Enter     = pause / single step")
-    print("  q + Enter = quit")
-    print()
-    print(f"{'Step':>5s} {'Action':>8s} {'Reward':>8s} {'Speed':>7s} "
-          f"{'Lane':>5s} {'TTC':>8s} {'Gap':>8s} {'RSS':>8s}")
-    print("-" * 75)
+    print(BOLD + "=" * 110 + RESET)
+    print(BOLD + "  PPO+RSS Policy — Live Visualization" + RESET)
+    print(BOLD + "=" * 110 + RESET)
+    print(f"  Model: {model}")
+    print(f"  Controls: [Space/Enter]=pause  [S]=step  [Q/Esc]=quit")
+    print(SEP)
+    print(f"{'Step':>5s} {'Action':>8s} {'Speed':>7s} {'Lane':>5s} "
+          f"{'Reward':>8s} {'TTC':>8s} {'Gap':>8s} {'RSS':>6s} {'Crashed':>8s}")
+    print(SEP)
 
-    auto_mode = True
     try:
-        while not (done or truncated):
-            if not auto_mode:
-                cmd = input().strip().lower()
-                if cmd == "q":
+        while True:
+            import msvcrt
+            single_step = False
+            if msvcrt.kbhit():
+                ch = msvcrt.getch().lower()
+                if ch in (b' ', b'\r'):
+                    paused = not paused
+                    print(f"\n  {YELLOW}[{'PAUSED' if paused else 'RESUMED'}]{RESET}")
+                    if paused:
+                        print(f"  Press [S] to single-step, [Space] to resume, [Q] to quit")
+                elif ch == b's' and paused:
+                    single_step = True
+                elif ch in (b'q', b'\x1b'):
+                    print(f"\n  {YELLOW}[QUIT by user]{RESET}")
                     break
-                else:
-                    auto_mode = True
-                    continue
-            else:
-                import msvcrt
-                if msvcrt.kbhit():
-                    ch = msvcrt.getch()
-                    if ch in (b'q', b'Q'):
-                        break
-                    auto_mode = False
-                    print("[Paused. Enter = step, any other key = resume]")
-                    continue
-                time.sleep(frame_delay)
+
+            if paused and not single_step:
+                time.sleep(0.05)
+                continue
 
             action, _ = model_obj.predict(obs, deterministic=True)
             if isinstance(action, np.ndarray):
@@ -101,92 +94,68 @@ def run_pygame(env, model, fps_limit=15):
                 action = int(action)
 
             obs, reward, terminated, truncated, env_info = env.step(action)
-            done = terminated or truncated
+            total_reward += float(reward)
             step += 1
 
             speed = float(env.unwrapped.vehicle.speed)
             lane = env.unwrapped.vehicle.lane_index[2]
             ttc = float(env_info.get("rss_min_ttc", float("inf")))
             gap = float(env_info.get("rss_min_distance", float("inf")))
-            rss_intervened = env_info.get("rss_intervened", False)
-            action_names = {0: "LEFT", 1: "IDLE", 2: "RIGHT", 3: "FASTER", 4: "SLOWER"}
+            rss = env_info.get("rss_intervened", False)
+
+            speed_seq.append(speed)
+            action_seq.append(action)
+            ttc_seq.append(ttc if np.isfinite(ttc) else 99.0)
+            if rss:
+                rss_count += 1
+
+            if env_info.get("crashed", False):
+                crashed = True
 
             ttc_s = f"{ttc:.1f}" if np.isfinite(ttc) else "inf"
             gap_s = f"{gap:.1f}" if np.isfinite(gap) else "inf"
-            rss_s = f"{C_RED}RSS{C_RESET}" if rss_intervened else "-"
-            crash_marker = f" {C_RED}*** CRASH ***{C_RESET}" if env_info.get("crashed", False) else ""
+            rss_s = f"{RED}RSS{RESET}" if rss else "-"
+            crash_s = f"{RED}YES{RESET}" if env_info.get("crashed", False) else "-"
 
-            print(f"{step:5d} {action_names.get(action, '?'):>8s} {reward:8.2f} {speed:6.1f}m/s "
-                  f"{lane:5d} {ttc_s:>8s} {gap_s:>8s} {rss_s:>8s}{crash_marker}")
+            print(f"{step:5d} {ACTION_NAMES.get(action, '?'):>8s} {speed:6.1f}m/s {lane:5d} "
+                  f"{reward:8.2f} {ttc_s:>8s} {gap_s:>8s} {rss_s:>6s} {crash_s:>8s}")
+
+            if terminated or truncated:
+                break
+
+            time.sleep(1.0 / fps)
 
     except KeyboardInterrupt:
         pass
 
     env.close()
-    crashed = env_info.get("crashed", False) if env_info else False
-    print(f"\nDone. Steps: {step}, Crashed: {crashed}")
 
+    if not speed_seq:
+        return
 
-def run_console(env, model):
-    """Console-only diagnostic mode with step-by-step control."""
-    from stable_baselines3 import PPO
+    total = len(speed_seq)
+    avg_speed = np.mean(speed_seq) if speed_seq else 0.0
+    avg_ttc = np.mean([t for t in ttc_seq if t < 99.0]) if ttc_seq else float("inf")
+    min_ttc = np.min(ttc_seq) if ttc_seq else float("inf")
+    lc_count = sum(1 for a in action_seq if a in (0, 2))
 
-    model_obj = PPO.load(model, device="cpu")
-
-    obs, _ = env.reset()
-    done = False
-    truncated = False
-    step = 0
-    auto_steps = 0
-
-    print("PPO+RSS — Console Diagnostic Mode")
-    print("=" * 60)
-    print("Controls: Enter=step, 'a'=auto-run 50 steps, 'q'=quit")
-    input("Press Enter to start...")
-
-    while not (done or truncated):
-        if auto_steps > 0:
-            auto_steps -= 1
-            time.sleep(0.1)
-        else:
-            cmd = input().strip().lower()
-            if cmd == "a":
-                auto_steps = 50
-                continue
-            elif cmd == "q":
-                break
-
-        action, _ = model_obj.predict(obs, deterministic=True)
-        if isinstance(action, np.ndarray):
-            action = int(action.item())
-        else:
-            action = int(action)
-
-        obs, reward, terminated, truncated, env_info = env.step(action)
-        done = terminated or truncated
-        step += 1
-
-        speed = float(env.unwrapped.vehicle.speed)
-        ttc = float(env_info.get("rss_min_ttc", float("inf")))
-        gap = float(env_info.get("rss_min_distance", float("inf")))
-        rss = env_info.get("rss_intervened", False)
-
-        os.system("cls" if os.name == "nt" else "clear")
-        print("=" * 60)
-        print(f"  PPO+RSS — Step {step}")
-        print("=" * 60)
-        action_names = {0: "LEFT", 1: "IDLE", 2: "RIGHT", 3: "FASTER", 4: "SLOWER"}
-        print(f"  Action:     {action_names.get(action, '?')}")
-        print(f"  Speed:      {speed:.1f} m/s")
-        print(f"  Reward:     {reward:.2f}")
-        ttc_c = C_GREEN if np.isfinite(ttc) and ttc > 3.0 else (C_YELLOW if np.isfinite(ttc) and ttc > 1.5 else C_RED)
-        print(f"  Min TTC:    {ttc_c}{ttc:.2f}s{C_RESET}" if np.isfinite(ttc) else f"  Min TTC:    inf")
-        print(f"  Min Gap:    {gap:.1f}m")
-        print(f"  RSS Interv: {C_RED if rss else C_GREEN}{rss}{C_RESET}")
-        print(f"  Crashed:    {C_RED if env_info.get('crashed') else C_GREEN}{env_info.get('crashed', False)}{C_RESET}")
-
-    env.close()
-    print(f"\nEpisode finished. Steps: {step}")
+    print(SEP)
+    print(BOLD + "  EPISODE SUMMARY" + RESET)
+    print(SEP)
+    print(f"  Steps:           {step}")
+    print(f"  Crashed:         {RED + 'YES' if crashed else GREEN + 'NO'}{RESET}")
+    print(f"  Avg Speed:       {avg_speed:.1f} m/s")
+    print(f"  Avg TTC:         {avg_ttc:.1f}s")
+    print(f"  Min TTC:         {min_ttc:.1f}s")
+    print(f"  LC Actions:      {lc_count}")
+    print(f"  RSS Intervened:  {rss_count} ({rss_count/max(total,1):.1%})")
+    print(f"  Total Reward:    {total_reward:.1f}")
+    print()
+    print(f"  Action Distribution:")
+    for a in range(5):
+        cnt = action_seq.count(a)
+        print(f"    {ACTION_NAMES[a]:>8s}: {cnt:4d} ({cnt/max(total,1):5.1%})")
+    print(SEP)
 
 
 def main():
@@ -194,27 +163,35 @@ def main():
     parser.add_argument("--model", type=str, default=None,
                         help="Path to trained PPO model .zip (auto-detect if omitted)")
     parser.add_argument("--seed", type=int, default=42,
-                        help="Model seed to use (default: 42)")
-    parser.add_argument("--render", type=str, default="human",
-                        choices=["human", "console"],
-                        help="Render mode: human (pygame), console (terminal)")
-    parser.add_argument("--vehicles", type=int, default=20,
-                        help="Number of vehicles")
-    parser.add_argument("--duration", type=int, default=30,
-                        help="Episode duration (s)")
-    parser.add_argument("--density", type=float, default=1.0,
-                        help="Vehicle density")
-    parser.add_argument("--fps", type=int, default=15,
-                        help="Display FPS")
+                        help="Model seed (default: 42)")
+    parser.add_argument("--experiment", type=str, default="our_method",
+                        help="Experiment name used for automatic model lookup")
     parser.add_argument("--env-seed", type=int, default=None,
                         help="Environment random seed")
+    parser.add_argument("--vehicles", type=int, default=20,
+                        help="Number of vehicles")
+    parser.add_argument("--duration", type=int, default=40,
+                        help="Episode duration in seconds")
+    parser.add_argument("--density", type=float, default=1.2,
+                        help="Vehicle density (0.8=sparse, 1.2=medium, 1.5=dense)")
+    parser.add_argument("--fps", type=int, default=12,
+                        help="Display FPS")
+    parser.add_argument("--no-render", action="store_true",
+                        help="Disable pygame window (terminal-only)")
     args = parser.parse_args()
 
-    # Resolve model path
-    model_path = args.model or _find_best_model(args.seed)
-    print(f"Model: {model_path}")
+    model_path = str(
+        resolve_model_path(args.model)
+        if args.model
+        else find_model(args.experiment, args.seed)
+    )
+    env_seed = args.env_seed if args.env_seed is not None else args.seed
 
-    # Build env matching training config
+    print(f"PPO Model: {model_path}")
+    print(f"Config: density={args.density}, vehicles={args.vehicles}, "
+          f"duration={args.duration}s")
+    print()
+
     env_config = {
         "observation": {
             "type": "Kinematics",
@@ -237,23 +214,18 @@ def main():
         "offroad_terminal": True,
     }
 
-    # Create env with RSS wrapper (matching training setup)
     from config import RSS_CONFIG
     from rss import RSSConfig as _RSSConfig, RSSSafetyWrapper
-    from gymnasium.wrappers import FlattenObservation
 
     base_env = gym.make(
         "highway-fast-v0",
         config=env_config,
-        render_mode="human" if args.render == "human" else None,
+        render_mode="human" if not args.no_render else None,
     )
     rss_env = RSSSafetyWrapper(base_env, rss_config=_RSSConfig(**RSS_CONFIG))
     env = FlattenObservation(rss_env)
 
-    if args.render == "console":
-        run_console(env, model_path)
-    else:
-        run_pygame(env, model_path, fps_limit=args.fps)
+    run_visualization(model_path, env, fps=args.fps, seed=env_seed)
 
 
 if __name__ == "__main__":

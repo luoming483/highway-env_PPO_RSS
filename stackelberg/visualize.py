@@ -1,35 +1,23 @@
-"""Visualize Stackelberg expert behavior in highway-env.
-
-Two modes:
-  --render human   : highway-env pygame window + console diagnostic dump (always works)
-  --render plot    : matplotlib figure with decision info overlay (requires matplotlib)
-  --save video.mp4 : headless run, save to MP4 (requires: pip install imageio[ffmpeg])
+"""Visualize Stackelberg expert behavior in highway-env with pygame.
 
 Usage:
-    # Interactive pygame window (zero extra deps)
     D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py
+    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --density 1.5 --duration 60
+    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --seed 789 --fps 10
+    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --render console  # rich dashboard
+    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --no-render
 
-    # Console-only with rich diagnostics
-    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --render console
-
-    # Save to video (requires imageio[ffmpeg])
-    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --save video.mp4
-
-    # Custom scenario
-    D:\\anaconda\\envs\\ppo_main\\python.exe stackelberg/visualize.py --vehicles 8 --duration 15
+Controls (pygame mode):
+    Space / Enter  =  pause / resume
+    S              =  single-step (when paused)
+    Q / Esc        =  quit
 """
 
 import argparse
-import io
 import os
 import sys
 import time
 from pathlib import Path
-
-# Fix Unicode output on Windows
-if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -39,122 +27,171 @@ import numpy as np
 
 from stackelberg import GameConfig, StackelbergExpert
 
-# Terminal colors (ANSI)
-C_RESET = "\033[0m"
-C_RED = "\033[91m"
-C_GREEN = "\033[92m"
-C_YELLOW = "\033[93m"
-C_BLUE = "\033[94m"
-C_CYAN = "\033[96m"
-C_BOLD = "\033[1m"
-C_DIM = "\033[2m"
+# Terminal colors
+RESET = "\033[0m"
+RED = "\033[91m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+CYAN = "\033[96m"
+BLUE = "\033[94m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
 
 FSM_COLOR = {
-    "LANE_KEEPING": C_GREEN,
-    "LC_PREPARATION": C_YELLOW,
-    "LC_EXECUTION": C_CYAN,
-    "STATE_RECOVERY": C_BLUE,
+    "LANE_KEEPING": GREEN,
+    "LC_PREPARATION": YELLOW,
+    "LC_EXECUTION": CYAN,
+    "STATE_RECOVERY": BLUE,
 }
 
-STYLE_COLOR = {
-    "aggressive": C_RED,
-    "normal": C_DIM,
-    "conservative": C_GREEN,
-}
+ACTION_NAMES = {0: "LEFT", 1: "IDLE", 2: "RIGHT", 3: "FASTER", 4: "SLOWER"}
+SEP = "-" * 130
 
 
 def clear_screen():
     os.system("cls" if os.name == "nt" else "clear")
 
 
-def print_dashboard(step, info, env_info, width=80):
-    """Print a rich terminal dashboard of the expert's internal state."""
-    clear_screen()
+def run_pygame(env_config, game_config, fps: int = 12, seed: int = None):
+    """Stackelberg expert with pygame window + one-line-per-step terminal HUD."""
+    env = gym.make("highway-fast-v0", config=env_config, render_mode="human")
+    expert = StackelbergExpert(game_config)
 
-    # Top bar
-    fsm_state = info.get("fsm_state", "?")
-    fsm_c = FSM_COLOR.get(fsm_state, C_RESET)
-    action_label = info.get("action_label", "?")
+    obs, _ = env.reset(seed=seed)
+    expert.reset()
 
-    print(C_BOLD + "=" * width + C_RESET)
-    print(f"  {C_BOLD}Stackelberg Expert — Step {step}{C_RESET}"
-          f"  |  Action: {C_YELLOW}{action_label}{C_RESET}"
-          f"  |  FSM: {fsm_c}{fsm_state}{C_RESET}"
-          f"  |  Crashed: {C_RED if env_info.get('crashed') else C_GREEN}{env_info.get('crashed', False)}{C_RESET}")
-    print("=" * width)
+    step = 0
+    paused = False
+    crashed = False
+    fsm_seq = []
+    speed_seq = []
+    action_seq = []
+    lateral_seq = []
+    ttc_seq = []
+    cost_imp_seq = []
 
-    # FSM Section
-    print(f"\n{C_BOLD}--- Finite State Machine ---{C_RESET}")
-    print(f"  State:           {fsm_c}{fsm_state}{C_RESET}")
-    print(f"  Time in state:   {info.get('fsm_time_in_state', 0):.2f}s")
-    print(f"  Cooldown left:   {info.get('fsm_cooldown_remaining', 0):.2f}s")
-    print(f"  Reason:          {C_DIM}{info.get('fsm_reason', '')}{C_RESET}")
-    overridden = info.get("fsm_game_overridden", False)
-    print(f"  Game overridden: {C_RED if overridden else C_GREEN}{overridden}{C_RESET}")
+    print(BOLD + "=" * 130 + RESET)
+    print(BOLD + "  Stackelberg Expert — Live Visualization" + RESET)
+    print(BOLD + "=" * 130 + RESET)
+    print(f"  Controls: [Space/Enter]=pause  [S]=step  [Q/Esc]=quit")
+    print(SEP)
+    print(f"{'Step':>5s} {'Action':>8s} {'FSM State':>16s} {'Speed':>7s} "
+          f"{'Lane':>5s} {'Lat':>4s} {'CostImp':>8s} {'TTC':>8s} "
+          f"{'HV Style':>12s} {'Crashed':>8s}  Reason")
+    print(SEP)
 
-    # FSM state diagram
-    states = ["LANE_KEEPING", "LC_PREPARATION", "LC_EXECUTION", "STATE_RECOVERY"]
-    diagram = ""
-    for s in states:
-        marker = "#" if s == fsm_state else "-"
-        c = FSM_COLOR.get(s, C_RESET)
-        diagram += f"{c}[{marker * 5}] {s[:6]:6s} {C_RESET}> "
-    diagram = diagram.rstrip("→ ")
-    print(f"\n  {diagram}")
+    try:
+        while True:
+            import msvcrt
+            single_step = False
+            if msvcrt.kbhit():
+                ch = msvcrt.getch().lower()
+                if ch in (b' ', b'\r'):
+                    paused = not paused
+                    print(f"\n  {YELLOW}[{'PAUSED' if paused else 'RESUMED'}]{RESET}")
+                    if paused:
+                        print(f"  Press [S] to single-step, [Space] to resume, [Q] to quit")
+                elif ch == b's' and paused:
+                    single_step = True
+                elif ch in (b'q', b'\x1b'):
+                    print(f"\n  {YELLOW}[QUIT by user]{RESET}")
+                    break
 
-    # Game Solver Section
-    print(f"\n{C_BOLD}--- Stackelberg Game Solver ---{C_RESET}")
-    lateral = info.get("game_lateral", 0)
-    lat_str = {-1: "LEFT", 0: "STAY", 1: "RIGHT"}.get(lateral, str(lateral))
-    print(f"  Lateral choice:     {lat_str}")
-    print(f"  Optimal accel:      {info.get('game_optimal_accel', 0):+.2f} m/s²")
-    cost_orig = info.get("game_cost_original", 0)
-    cost_tgt = info.get("game_cost_target", 0)
-    impr = info.get("game_cost_improvement", 0)
-    impr_c = C_GREEN if impr > 0 else C_RED
-    print(f"  Cost (orig lane):   {cost_orig:.3f}")
-    print(f"  Cost (target lane): {cost_tgt:.3f}")
-    print(f"  Improvement:        {impr_c}{impr:+.3f}{C_RESET}")
-    print(f"  Candidates evaluated: {info.get('game_candidates', 0)}")
+            if paused and not single_step:
+                time.sleep(0.05)
+                continue
 
-    # Neighbor Vehicle Section
-    print(f"\n{C_BOLD}--- Target-Lane Vehicle (HV / Follower) ---{C_RESET}")
-    style = info.get("game_hv_style", "?")
-    style_c = STYLE_COLOR.get(style, C_RESET)
-    print(f"  Driving style:   {style_c}{style}{C_RESET}")
-    print(f"  Predicted speed: {info.get('game_hv_speed', 0):.1f} m/s")
+            action, info = expert.decide(env, dt=0.25)
+            obs, reward, terminated, truncated, env_info = env.step(action)
+            step += 1
 
-    # Safety Section
-    print(f"\n{C_BOLD}--- Safety ---{C_RESET}")
-    ttc = info.get("min_ttc", float("inf"))
-    if np.isfinite(ttc):
-        ttc_c = C_GREEN if ttc > 3.0 else (C_YELLOW if ttc > 1.5 else C_RED)
-        print(f"  Min TTC:  {ttc_c}{ttc:.2f}s{C_RESET}")
-    else:
-        print(f"  Min TTC:  {C_GREEN}inf{C_RESET}")
-    print(f"  Min gap:  {info.get('min_gap', 0):.2f}m")
+            speed = float(env.unwrapped.vehicle.speed)
+            lane = env.unwrapped.vehicle.lane_index[2]
+            fsm_state = info.get("fsm_state", "?")
+            lateral = info.get("game_lateral", 0)
+            lat_s = {-1: "L", 0: "S", 1: "R"}.get(lateral, "?")
+            cost_imp = info.get("game_cost_improvement", 0)
+            ttc = info.get("min_ttc", float("inf"))
+            hv_style = info.get("game_hv_style", "?")
 
-    print(f"\n{C_DIM}{'=' * width}{C_RESET}")
-    print(f"{C_DIM}Controls: Enter=step, Ctrl+C=quit, 'a'=auto-run 50 steps{C_RESET}")
+            fsm_seq.append(fsm_state)
+            speed_seq.append(speed)
+            action_seq.append(action)
+            lateral_seq.append(lateral)
+            ttc_seq.append(ttc if np.isfinite(ttc) else 99.0)
+            cost_imp_seq.append(cost_imp)
+
+            if env_info.get("crashed", False):
+                crashed = True
+
+            fsm_c = FSM_COLOR.get(fsm_state, RESET)
+            ttc_s = f"{ttc:.1f}" if np.isfinite(ttc) else "inf"
+            crash_s = f"{RED}YES{RESET}" if env_info.get("crashed", False) else "-"
+
+            print(f"{step:5d} {ACTION_NAMES.get(action, '?'):>8s} {fsm_c}{fsm_state:>16s}{RESET} "
+                  f"{speed:6.1f}m/s {lane:5d} {lat_s:>4s} {cost_imp:8.3f} {ttc_s:>8s} "
+                  f"{hv_style:>12s} {crash_s:>8s}  {info.get('fsm_reason', '')[:40]}")
+
+            if terminated or truncated:
+                break
+
+            time.sleep(1.0 / fps)
+
+    except KeyboardInterrupt:
+        pass
+
+    env.close()
+
+    if not fsm_seq:
+        return
+
+    total = len(fsm_seq)
+    avg_speed = np.mean(speed_seq) if speed_seq else 0.0
+    avg_ttc = np.mean([t for t in ttc_seq if t < 99.0]) if ttc_seq else float("inf")
+    min_ttc = np.min(ttc_seq) if ttc_seq else float("inf")
+    lc_count = sum(1 for a in action_seq if a in (0, 2))
+
+    print(SEP)
+    print(BOLD + "  EPISODE SUMMARY" + RESET)
+    print(SEP)
+    print(f"  Steps:           {step}")
+    print(f"  Crashed:         {RED + 'YES' if crashed else GREEN + 'NO'}{RESET}")
+    print(f"  Avg Speed:       {avg_speed:.1f} m/s")
+    print(f"  Avg TTC:         {avg_ttc:.1f}s")
+    print(f"  Min TTC:         {min_ttc:.1f}s")
+    print(f"  LC Actions:      {lc_count}")
+    print()
+    print(f"  FSM State Distribution:")
+    for state in ["LANE_KEEPING", "LC_PREPARATION", "LC_EXECUTION", "STATE_RECOVERY"]:
+        cnt = fsm_seq.count(state)
+        bar = "=" * int(30 * cnt / max(total, 1))
+        color = FSM_COLOR.get(state, RESET)
+        print(f"    {color}{state:>16s}{RESET}: {cnt:4d} ({cnt/max(total,1):5.1%})  {color}{bar}{RESET}")
+    print()
+    print(f"  Action Distribution:")
+    for a in range(5):
+        cnt = action_seq.count(a)
+        print(f"    {ACTION_NAMES[a]:>8s}: {cnt:4d} ({cnt/max(total,1):5.1%})")
+    print(SEP)
 
 
-def run_console(env_config, game_config, seed=None):
-    """Console-only mode with rich diagnostic dashboard after each step."""
+def run_console(env_config, game_config, seed: int = None):
+    """Console-only mode with rich diagnostic dashboard (one full screen per step)."""
     env = gym.make("highway-fast-v0", config=env_config)
     expert = StackelbergExpert(game_config)
 
     obs, _ = env.reset(seed=seed)
     expert.reset()
     done = False
-    truncated = False
     step = 0
     auto_steps = 0
-    last_time = time.time()
 
-    print_dashboard(step, {}, {}, 80)
+    clear_screen()
+    print(BOLD + "Stackelberg Expert — Console Dashboard" + RESET)
+    print("Controls: Enter=step, 'a'=auto-run 50, 'q'=quit")
     input("Press Enter to start...")
 
-    while not (done or truncated):
+    while not done:
         if auto_steps > 0:
             auto_steps -= 1
             time.sleep(0.1)
@@ -165,301 +202,84 @@ def run_console(env_config, game_config, seed=None):
                 continue
             elif cmd == "q":
                 break
-            # else: Enter = single step
 
-        dt = time.time() - last_time
-        last_time = time.time()
-        action, info = expert.decide(env, dt=min(dt, 0.5))
-        obs, reward, terminated, truncated, env_info = env.step(action)
-        done = terminated or truncated
-        step += 1
-
-        full_info = {k: v for k, v in env_info.items()} if env_info and isinstance(env_info, dict) else {}
-        print_dashboard(step, info, full_info, 80)
-
-    env.close()
-    print(f"\n{C_BOLD}Episode finished. Steps: {step}{C_RESET}")
-
-
-def run_pygame(env_config, game_config, fps_limit=15, seed=None):
-    """Interactive pygame window with highway-env's built-in renderer.
-
-    Decision info is printed to the console alongside the visual window.
-    """
-    env = gym.make("highway-fast-v0", config=env_config, render_mode="human")
-    expert = StackelbergExpert(game_config)
-
-    obs, _ = env.reset(seed=seed)
-    expert.reset()
-    done = False
-    truncated = False
-    step = 0
-    auto_mode = True  # 默认自动运行
-    last_time = time.time()
-    frame_delay = 1.0 / fps_limit
-
-    print("=" * 60)
-    print("Stackelberg Expert — Visual Debug")
-    print("=" * 60)
-    print(f"Vehicles: {env_config['vehicles_count']}, Lanes: {env_config['lanes_count']}")
-    print()
-    print("Controls (在终端操作):")
-    print("  Enter     = 暂停 / 单步")
-    print("  q + Enter = 退出")
-    print()
-    print(f"{'Step':>5s} {'Action':>8s} {'FSM State':>16s} {'Reason':>30s} "
-          f"{'Lat':>4s} {'Accel':>7s} {'Cost Orig':>10s} {'Cost Tgt':>10s} "
-          f"{'Impr':>8s} {'HV Style':>10s} {'TTC':>8s}")
-    print("-" * 125)
-
-    try:
-        while not (done or truncated):
-            if not auto_mode:
-                cmd = input().strip().lower()
-                if cmd == "q":
-                    break
-                else:
-                    auto_mode = True  # 任意键恢复自动
-                    continue
-            else:
-                # 检查是否有键盘输入（暂停）
-                import msvcrt
-                if msvcrt.kbhit():
-                    ch = msvcrt.getch()
-                    if ch in (b'q', b'Q'):
-                        break
-                    auto_mode = False
-                    print("[已暂停，按 Enter 单步，按其他键继续自动运行]")
-                    continue
-                time.sleep(frame_delay)
-
-            dt = time.time() - last_time
-            last_time = time.time()
-            action, info = expert.decide(env, dt=min(dt, 0.5))
-            obs, reward, terminated, truncated, env_info = env.step(action)
-            done = terminated or truncated
-            step += 1
-
-            # Print diagnostic line
-            fsm_state = info.get("fsm_state", "?")
-            lat = {-1: "L", 0: "S", 1: "R"}.get(info.get("game_lateral", 0), "?")
-            impr = info.get("game_cost_improvement", 0)
-            impr_s = f"{impr:+.2f}" if impr != 0 else "0.00"
-            ttc = info.get("min_ttc", float("inf"))
-            ttc_s = f"{ttc:.1f}" if np.isfinite(ttc) else "inf"
-
-            crash_marker = " *** CRASH ***" if env_info.get("crashed", False) else ""
-
-            print(f"{step:5d} {info.get('action_label', '?'):>8s} {fsm_state:>16s} "
-                  f"{info.get('fsm_reason', ''):>30s} {lat:>4s} "
-                  f"{info.get('game_optimal_accel', 0):+6.2f} "
-                  f"{info.get('game_cost_original', 0):10.3f} {info.get('game_cost_target', 0):10.3f} "
-                  f"{impr_s:>8s} {info.get('game_hv_style', '?'):>10s} {ttc_s:>8s}"
-                  f"{C_RED if env_info.get('crashed') else ''}{crash_marker}{C_RESET}")
-
-    except KeyboardInterrupt:
-        pass
-
-    env.close()
-    print(f"\nDone. Steps: {step}, Crashed: {env_info.get('crashed', False) if env_info else '?'}")
-
-
-def run_matplotlib(env_config, game_config, fps=10):
-    """Matplotlib-based visualization with embedded decision overlay.
-
-    Requires: matplotlib (already used by plotting.py in this project)
-    """
-    import matplotlib
-    matplotlib.use("TkAgg")
-    import matplotlib.pyplot as plt
-    import matplotlib.patches as patches
-    from matplotlib.animation import FuncAnimation
-
-    env = gym.make("highway-fast-v0", config=env_config, render_mode="rgb_array")
-    expert = StackelbergExpert(game_config)
-
-    obs, _ = env.reset()
-    expert.reset()
-
-    fig, (ax_env, ax_info) = plt.subplots(1, 2, figsize=(16, 6),
-                                          gridspec_kw={"width_ratios": [3, 1]})
-    fig.canvas.manager.set_window_title("Stackelberg Expert — Highway Env")
-
-    ax_env.set_title("highway-env")
-    ax_env.axis("off")
-
-    ax_info.set_xlim(0, 10)
-    ax_info.set_ylim(0, 30)
-    ax_info.axis("off")
-    ax_info.set_title("Decision Monitor")
-
-    frame_placeholder = ax_env.imshow(np.zeros((300, 900, 3), dtype=np.uint8))
-
-    texts = {}
-    y_positions = list(range(29, 0, -1))
-    for i, label in enumerate([
-        "FSM State", "Action", "Lateral", "Accel",
-        "Cost Orig", "Cost Tgt", "Improve", "HV Style",
-        "HV Speed", "TTC", "Gap"
-    ]):
-        texts[label] = ax_info.text(0.5, y_positions[i], "", transform=ax_info.transData,
-                                    fontsize=9, fontfamily="monospace", va="center", ha="left")
-
-    done_flag = [False]
-    step_count = [0]
-    last_t = [time.time()]
-    env_info_holder = [{}]
-    info_holder = [{}]
-
-    def update(_frame):
-        if done_flag[0]:
-            return [frame_placeholder] + list(texts.values())
-
-        dt = time.time() - last_t[0]
-        last_t[0] = time.time()
-        action, info = expert.decide(env, dt=min(dt, 0.5))
-        obs, reward, terminated, truncated, env_info = env.step(action)
-        step_count[0] += 1
-
-        if terminated or truncated:
-            done_flag[0] = True
-
-        env_info_holder[0] = env_info or {}
-        info_holder[0] = info
-
-        # Render frame
-        frame = env.render()
-        frame_placeholder.set_data(frame)
-
-        # Update text panel
-        fsm = info.get("fsm_state", "?")
-        lat = {-1: "LEFT", 0: "STAY", 1: "RIGHT"}.get(info.get("game_lateral", 0), "?")
-        ttc = info.get("min_ttc", float("inf"))
-        ttc_s = f"{ttc:.1f}" if np.isfinite(ttc) else "inf"
-
-        values = {
-            "FSM State": fsm,
-            "Action": info.get("action_label", "?"),
-            "Lateral": lat,
-            "Accel": f"{info.get('game_optimal_accel', 0):+.2f}",
-            "Cost Orig": f"{info.get('game_cost_original', 0):.2f}",
-            "Cost Tgt": f"{info.get('game_cost_target', 0):.2f}",
-            "Improve": f"{info.get('game_cost_improvement', 0):+.2f}",
-            "HV Style": info.get("game_hv_style", "?"),
-            "HV Speed": f"{info.get('game_hv_speed', 0):.1f}",
-            "TTC": ttc_s,
-            "Gap": f"{info.get('min_gap', 0):.1f}",
-        }
-
-        for label, text_obj in texts.items():
-            text_obj.set_text(f"{label}: {values.get(label, '?')}")
-
-        return [frame_placeholder] + list(texts.values())
-
-    ani = FuncAnimation(fig, update, interval=1000 / fps, blit=True, cache_frame_data=False)
-    plt.tight_layout()
-    plt.show()
-
-    env.close()
-    if env_info_holder[0]:
-        print(f"Done. Crashed: {env_info_holder[0].get('crashed', False)}")
-
-
-def run_headless_save(env_config, game_config, output_path, fps=15):
-    """Headless run and save frames to video using imageio."""
-    try:
-        import imageio
-    except ImportError:
-        print("imageio not installed. Install with: pip install imageio[ffmpeg]")
-        print("Falling back to saving individual frames as PNG...")
-        _save_frames(env_config, game_config, output_path, fps)
-        return
-
-    env = gym.make("highway-fast-v0", config=env_config, render_mode="rgb_array")
-    expert = StackelbergExpert(game_config)
-
-    obs, _ = env.reset()
-    expert.reset()
-    done = False
-    truncated = False
-    step = 0
-    last_time = time.time()
-    frames = []
-
-    print(f"Recording {env_config['duration']}s episode...")
-
-    while not (done or truncated):
-        dt = time.time() - last_time
-        last_time = time.time()
-        action, info = expert.decide(env, dt=min(dt, 0.5))
-        obs, reward, terminated, truncated, env_info = env.step(action)
-        done = terminated or truncated
-        step += 1
-
-        frame = env.render()
-        frames.append(frame)
-
-    env.close()
-
-    output_path = str(output_path)
-    if not output_path.endswith(".mp4"):
-        output_path += ".mp4"
-
-    writer = imageio.get_writer(output_path, fps=fps, codec="libx264")
-    for frame in frames:
-        writer.append_data(frame)
-    writer.close()
-
-    print(f"Saved {len(frames)} frames to {output_path}")
-    print(f"Crashed: {env_info.get('crashed', False) if env_info else False}")
-
-
-def _save_frames(env_config, game_config, output_dir, fps=15):
-    """Fallback: save individual frames as PNG."""
-    out_dir = Path(output_dir)
-    if out_dir.suffix:
-        out_dir = out_dir.with_suffix("")
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    env = gym.make("highway-fast-v0", config=env_config, render_mode="rgb_array")
-    expert = StackelbergExpert(game_config)
-
-    obs, _ = env.reset()
-    expert.reset()
-    done = False
-    step = 0
-
-    import matplotlib.image as mpimg
-
-    while not done and step < 500:
         action, info = expert.decide(env, dt=0.25)
         obs, reward, terminated, truncated, env_info = env.step(action)
         done = terminated or truncated
         step += 1
 
-        frame = env.render()
-        mpimg.imsave(str(out_dir / f"frame_{step:04d}.png"), frame)
+        fsm_state = info.get("fsm_state", "?")
+        fsm_c = FSM_COLOR.get(fsm_state, RESET)
+        lat = {-1: "LEFT", 0: "STAY", 1: "RIGHT"}.get(info.get("game_lateral", 0), "?")
+        ttc = info.get("min_ttc", float("inf"))
+        ttc_c = GREEN if np.isfinite(ttc) and ttc > 3.0 else (YELLOW if np.isfinite(ttc) and ttc > 1.5 else RED)
+
+        clear_screen()
+        print(BOLD + "=" * 80 + RESET)
+        print(f"  {BOLD}Stackelberg Expert — Step {step}{RESET}")
+        print(f"  Action: {YELLOW}{info.get('action_label', '?')}{RESET}"
+              f"  |  FSM: {fsm_c}{fsm_state}{RESET}"
+              f"  |  Crashed: {RED if env_info.get('crashed') else GREEN}{env_info.get('crashed', False)}{RESET}")
+        print("=" * 80)
+        print()
+        print(f"  {BOLD}--- FSM ---{RESET}")
+        print(f"  State:           {fsm_c}{fsm_state}{RESET}")
+        print(f"  Time in state:   {info.get('fsm_time_in_state', 0):.2f}s")
+        print(f"  Cooldown left:   {info.get('fsm_cooldown_remaining', 0):.2f}s")
+        print(f"  Reason:          {DIM}{info.get('fsm_reason', '')}{RESET}")
+        print(f"  Game overridden: {RED if info.get('fsm_game_overridden') else GREEN}{info.get('fsm_game_overridden', False)}{RESET}")
+        print()
+        print(f"  {BOLD}--- Stackelberg Game ---{RESET}")
+        print(f"  Lateral choice:     {lat}")
+        print(f"  Optimal accel:      {info.get('game_optimal_accel', 0):+.2f} m/s²")
+        print(f"  Cost (orig lane):   {info.get('game_cost_original', 0):.3f}")
+        print(f"  Cost (target lane): {info.get('game_cost_target', 0):.3f}")
+        impr = info.get("game_cost_improvement", 0)
+        print(f"  Improvement:        {GREEN if impr > 0 else RED}{impr:+.3f}{RESET}")
+        print(f"  Candidates:         {info.get('game_candidates', 0)}")
+        print()
+        print(f"  {BOLD}--- HV (Target Lane Follower) ---{RESET}")
+        print(f"  Driving style:   {info.get('game_hv_style', '?')}")
+        print(f"  Predicted speed: {info.get('game_hv_speed', 0):.1f} m/s")
+        print()
+        print(f"  {BOLD}--- Safety ---{RESET}")
+        print(f"  Min TTC:  {ttc_c}{ttc:.2f}s{RESET}" if np.isfinite(ttc) else "  Min TTC:  inf")
+        print(f"  Min gap:  {info.get('min_gap', 0):.2f}m")
+        print()
+        print(DIM + "=" * 80 + RESET)
 
     env.close()
-    print(f"Saved {step} frames to {out_dir}/")
+    print(f"\nDone. Steps: {step}, Crashed: {env_info.get('crashed', False) if env_info else '?'}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Visualize Stackelberg Expert in highway-env")
     parser.add_argument("--render", type=str, default="human",
-                        choices=["human", "console", "plot"],
-                        help="Render mode: human (pygame window), console (terminal dashboard), plot (matplotlib)")
-    parser.add_argument("--save", type=str, default=None, help="Save video to file (requires imageio)")
-    parser.add_argument("--vehicles", type=int, default=20, help="Max number of vehicles")
-    parser.add_argument("--duration", type=int, default=20, help="Episode duration (seconds)")
-    parser.add_argument("--lanes", type=int, default=3, help="Number of lanes")
-    parser.add_argument("--density", type=float, default=1.5, help="Traffic density (vehicles/km). 1.5 = moderate, 2.0+ = busy (more lane changes).")
-    parser.add_argument("--fps", type=int, default=15, help="Display/recording FPS")
-    parser.add_argument("--seed", type=int, default=None, help="Random seed (default: random)")
+                        choices=["human", "console"],
+                        help="Render mode: human (pygame), console (rich dashboard)")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="Random seed")
+    parser.add_argument("--vehicles", type=int, default=20,
+                        help="Max number of vehicles")
+    parser.add_argument("--duration", type=int, default=40,
+                        help="Episode duration (seconds)")
+    parser.add_argument("--lanes", type=int, default=4,
+                        help="Number of lanes")
+    parser.add_argument("--density", type=float, default=1.2,
+                        help="Vehicle density (0.8=sparse, 1.2=medium, 1.5=dense)")
+    parser.add_argument("--fps", type=int, default=12,
+                        help="Display FPS")
+    parser.add_argument("--no-render", action="store_true",
+                        help="Disable pygame window (terminal-only)")
     args = parser.parse_args()
 
     env_config = {
-        "observation": {"type": "Kinematics", "vehicles_count": args.vehicles},
+        "observation": {
+            "type": "Kinematics",
+            "vehicles_count": args.vehicles,
+            "features": ["presence", "x", "y", "vx", "vy", "cos_h", "sin_h"],
+            "absolute": False,
+        },
         "action": {
             "type": "DiscreteMetaAction",
             "target_speeds": [0, 5, 10, 15, 20, 25, 30],
@@ -468,23 +288,22 @@ def main():
         "vehicles_count": args.vehicles,
         "vehicles_density": args.density,
         "duration": args.duration,
-        "simulation_frequency": 15,
+        "simulation_frequency": 8,
         "policy_frequency": 4,
         "collision_reward": -5.0,
         "normalize_reward": True,
         "offroad_terminal": True,
     }
 
+    if args.no_render and args.render == "human":
+        args.render = "console"
+
     game_config = GameConfig()
 
-    if args.save:
-        run_headless_save(env_config, game_config, args.save, fps=args.fps)
-    elif args.render == "console":
+    if args.render == "console":
         run_console(env_config, game_config, seed=args.seed)
-    elif args.render == "plot":
-        run_matplotlib(env_config, game_config, fps=args.fps)
     else:
-        run_pygame(env_config, game_config, fps_limit=args.fps, seed=args.seed)
+        run_pygame(env_config, game_config, fps=args.fps, seed=args.seed)
 
 
 if __name__ == "__main__":

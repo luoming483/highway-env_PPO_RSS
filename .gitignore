@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.coverage
 
 # Virtual environments
 .venv/
@@ -17,6 +19,7 @@ env/
 results/
 results_v1_30k/
 runs/
+tmp/
 
 # TensorBoard and monitor logs
 *.tfevents.*
@@ -31,3 +34,6 @@ runs/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local document-generation scratch data
+_batch_content.json

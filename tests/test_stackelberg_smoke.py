@@ -13,8 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import gymnasium as gym
 import highway_env  # noqa: F401
-import numpy as np
-
 from stackelberg.config import GameConfig
 from stackelberg.expert import StackelbergExpert
 
