@@ -1,0 +1,4 @@
+-r requirements.txt
+stable-baselines3>=2.5,<3
+torch>=2.1
+tensorboard>=2.14

@@ -1,308 +1,140 @@
-"""Single training function for PPO + RSS experiments. Called by experiment.py."""
+"""Train the optional PPO longitudinal speed controller."""
 
-import random
-import sys
-from copy import deepcopy
+import argparse
+import copy
+import json
 from pathlib import Path
-from typing import Dict, List, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-import gymnasium as gym
-import highway_env  # noqa: F401
-import numpy as np
-import torch as th
-from gymnasium.wrappers import FlattenObservation
-from stable_baselines3 import PPO
-from stable_baselines3.common.env_util import make_vec_env
-
-from config import (
-    CURRICULUM_PHASES,
+from ppo.config import (
+    ARCHITECTURE_ID,
     ENV_CONFIG,
     ENV_ID,
-    EVAL_FREQ_STEPS,
-    LOG_DIR,
-    MODEL_DIR,
-    N_ENVS,
-    N_EVAL_EPISODES,
-    POLICY_NET_ARCH,
-    PPO_PARAMS,
-    REWARD_WINDOW,
-    RSS_CONFIG,
-    TOTAL_TIMESTEPS,
+    PPO_CONFIG,
+    RESIDUAL_REWARD_CONFIG,
 )
-from metrics import MetricsCollector
-from ppo.wrappers import BlockedPenaltyWrapper, ForceExploreWrapper
-from rss import RSSConfig, RSSSafetyWrapper
+from ppo.residual_env import wrap_game_residual
 
 
-def _set_seed(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    th.manual_seed(seed)
-    th.cuda.manual_seed_all(seed)
-
-
-def _merge_env_config(overrides: Optional[Dict] = None) -> Dict:
-    cfg = deepcopy(ENV_CONFIG)
-    if overrides:
-        cfg.update(overrides)
-    return cfg
-
-
-def _make_env_wrapper(rss_config: Optional[RSSConfig], use_blocked_penalty: bool = False,
-                      use_force_explore: bool = False):
-    """Create env wrapper factory.
-
-    Wrapper order (inside-out):
-        BaseEnv → BlockedPenalty → RSS → [ForceExplore] → FlattenObservation
-    ForceExplore is outside RSS so it can override agent actions before RSS safety check.
-    BlockedPenalty is inside RSS so it sees post-safety-check actions.
-    """
-    if rss_config is None:
-        def _wrap(env):
-            if use_blocked_penalty:
-                env = BlockedPenaltyWrapper(env)
-            if use_force_explore:
-                env = ForceExploreWrapper(env)
-            return FlattenObservation(env)
-        return _wrap
-
-    def _wrap(env):
-        if use_blocked_penalty:
-            env = BlockedPenaltyWrapper(env)
-        env = RSSSafetyWrapper(env, rss_config=rss_config)
-        if use_force_explore:
-            env = ForceExploreWrapper(env)
-        return FlattenObservation(env)
-
-    return _wrap
-
-
-def _build_vec_env(
-    n_envs: int,
-    seed: int,
-    env_config: Dict,
-    rss_config: Optional[RSSConfig] = None,
-    log_dir: Path = LOG_DIR,
-    use_blocked_penalty: bool = False,
-    use_force_explore: bool = False,
+def make_env(
+    seed: int = 42,
+    safety: bool = True,
+    monitor_file: Path | None = None,
+    quick: bool = False,
 ):
-    monitor_dir = Path(log_dir) / f"monitor_seed{seed}"
-    monitor_dir.mkdir(parents=True, exist_ok=True)
-    return make_vec_env(
-        ENV_ID,
-        n_envs=n_envs,
-        seed=seed,
-        env_kwargs={"config": env_config, "render_mode": None},
-        wrapper_class=_make_env_wrapper(rss_config,
-                                        use_blocked_penalty=use_blocked_penalty,
-                                        use_force_explore=use_force_explore),
-        monitor_dir=str(monitor_dir),
+    import gymnasium as gym
+    import highway_env  # noqa: F401 -- registers environments
+    from stable_baselines3.common.monitor import Monitor
+
+    env_config = copy.deepcopy(ENV_CONFIG)
+    if quick:
+        env_config.update(simulation_frequency=5, vehicles_count=20, duration=30)
+    # The simulator must accept lateral actions so the game/FSM can issue them.
+    # GameResidualEnv immediately replaces the public action space with
+    # Discrete(3), so PPO itself never receives lateral authority.
+    env_config["action"]["lateral"] = True
+    env = gym.make(ENV_ID, config=env_config)
+    env = wrap_game_residual(
+        env,
+        safety_projection=safety,
+        reward_config=RESIDUAL_REWARD_CONFIG,
     )
-
-
-def _build_single_env(
-    env_config: Dict,
-    rss_config: Optional[RSSConfig] = None,
-    render_mode: Optional[str] = None,
-):
-    env = gym.make(ENV_ID, config=env_config, render_mode=render_mode)
-    if rss_config is not None:
-        env = RSSSafetyWrapper(env, rss_config=rss_config)
-    env = FlattenObservation(env)
+    env.reset(seed=seed)
+    if monitor_file is not None:
+        monitor_file.parent.mkdir(parents=True, exist_ok=True)
+        env = Monitor(
+            env,
+            filename=str(monitor_file),
+            info_keywords=(
+                "crashed",
+                "speed",
+                "longitudinal_safety_intervened",
+                "residual_gate_intervened",
+                "rl_residual_action",
+                "rl_effective_residual_action",
+                "fused_target_accel",
+                "longitudinal_speed_reference",
+                "planned_abs_jerk",
+                "actual_abs_jerk",
+                "yaw_rate",
+                "observed_front_ttc",
+                "environment_reward",
+                "reward_speed_tracking",
+                "reward_jerk_penalty",
+                "reward_yaw_rate_penalty",
+                "reward_safety_penalty",
+                "reward_total",
+            ),
+        )
     return env
 
 
-def _allocate_phase_timesteps(total: int, phases: List[Dict]) -> List[int]:
-    raw = [max(1, int(total * float(p.get("ratio", 0.0)))) for p in phases]
-    diff = total - sum(raw)
-    raw[-1] += diff
-    if raw[-1] < 1:
-        deficit = 1 - raw[-1]
-        raw[-1] = 1
-        for i in range(len(raw) - 1):
-            available = raw[i] - 1
-            if available <= 0:
-                continue
-            take = min(available, deficit)
-            raw[i] -= take
-            deficit -= take
-            if deficit == 0:
-                break
-        if deficit > 0:
-            raise ValueError("Not enough timesteps to allocate across phases.")
-    return raw
-
-
-def _build_phase_plan(total_timesteps: int, use_curriculum: bool) -> List[Dict]:
-    if use_curriculum:
-        phases = CURRICULUM_PHASES
-    else:
-        phases = [{"name": "single_phase", "ratio": 1.0, "overrides": {}}]
-    steps = _allocate_phase_timesteps(total_timesteps, phases)
-    return [
-        {
-            "name": p["name"],
-            "timesteps": s,
-            "env_config": _merge_env_config(p.get("overrides", {})),
-        }
-        for p, s in zip(phases, steps)
-    ]
-
-
-def _train_phase(
-    model,
-    phase: Dict,
+def train(
+    total_timesteps: int,
     seed: int,
-    n_envs: int,
-    device: str,
-    rss_config,
-    collector: MetricsCollector,
-    verbose: int,
-    log_dir: Path,
-    use_blocked_penalty: bool = False,
-    use_force_explore: bool = False,
-):
-    phase_name = phase["name"]
-    phase_steps = int(phase["timesteps"])
-    phase_env_cfg = phase["env_config"]
+    output: Path,
+    safety: bool = True,
+    quick: bool = False,
+) -> Path:
+    from stable_baselines3 import PPO
 
-    train_env = _build_vec_env(
-        n_envs=n_envs,
-        seed=seed + 100,
-        env_config=phase_env_cfg,
-        rss_config=rss_config,
-        log_dir=log_dir,
-        use_blocked_penalty=use_blocked_penalty,
-        use_force_explore=use_force_explore,
-    )
-
-    if model is None:
-        policy_kwargs = {
-            "activation_fn": th.nn.Tanh,
-            "net_arch": dict(pi=POLICY_NET_ARCH, vf=POLICY_NET_ARCH),
-        }
+    output.parent.mkdir(parents=True, exist_ok=True)
+    monitor_file = output.parent / "training.monitor.csv"
+    env = make_env(seed, safety, monitor_file, quick)
+    try:
+        model_config = copy.deepcopy(PPO_CONFIG)
+        if quick:
+            model_config.update(n_steps=512, batch_size=64, n_epochs=5)
+            model_config["policy_kwargs"] = {"net_arch": [64, 64]}
         model = PPO(
-            policy="MlpPolicy",
-            env=train_env,
-            policy_kwargs=policy_kwargs,
-            tensorboard_log=str(log_dir),
-            device=device,
+            "MlpPolicy",
+            env,
             seed=seed,
-            verbose=verbose,
-            **PPO_PARAMS,
+            verbose=1,
+            tensorboard_log=str(output.parent / "tb"),
+            **model_config,
         )
-    else:
-        model.set_env(train_env)
+        model.learn(total_timesteps=total_timesteps, progress_bar=False)
+        model.save(str(output))
+        metadata = {
+            "architecture": ARCHITECTURE_ID,
+            "lateral_authority": "game_fsm_only",
+            "ppo_actions": ["SLOWER_RESIDUAL", "NEUTRAL_RESIDUAL", "FASTER_RESIDUAL"],
+            "safety_projection": safety,
+            "observation": "flattened_kinematics_plus_game_context_candidate_mask_acceleration_yaw_rate_history_and_residual_eligibility",
+            "reward_config": RESIDUAL_REWARD_CONFIG,
+            "training_objective": "trajectory_speed_budget_with_jerk_and_yaw_rate_comfort",
+            "longitudinal_execution": "persistent_continuous_target_speed_reference",
+            "seed": seed,
+            "timesteps": total_timesteps,
+            "quick": quick,
+        }
+        output.with_suffix(".metadata.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    finally:
+        env.close()
+    return output.with_suffix(".zip")
 
-    model.learn(
-        total_timesteps=phase_steps,
-        callback=collector,
-        progress_bar=False,
-        reset_num_timesteps=False,
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timesteps", type=int, default=200_000)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--output", type=Path, default=Path("runs/longitudinal_ppo"))
+    parser.add_argument(
+        "--no-safety",
+        action="store_true",
+        help="Simulation-only ablation: disable safe-candidate projection.",
     )
-
-    train_env.close()
-    return model
-
-
-def run_training(
-    exp_name: str,
-    use_rss: bool,
-    use_curriculum: bool,
-    seed: int,
-    total_timesteps: int = TOTAL_TIMESTEPS,
-    n_envs: int = N_ENVS,
-    device: str = "cpu",
-    verbose: int = 0,
-    rss_overrides: Optional[Dict] = None,
-    train_rss_overrides: Optional[Dict] = None,
-    use_blocked_penalty: bool = False,
-    use_force_explore: bool = False,
-    model_dir: Path = MODEL_DIR,
-    log_dir: Path = LOG_DIR,
-    rss_cfg_per_phase: Optional[List[Optional[RSSConfig]]] = None,
-    force_explore_per_phase: Optional[List[bool]] = None,
-    custom_phase_plan: Optional[List[Dict]] = None,
-) -> Dict:
-    """Train PPO agent. Returns structured metrics dict.
-
-    train_rss_overrides: RSS overrides for training only (e.g. relaxed side_gap for LC exploration).
-    rss_overrides: RSS overrides for evaluation only.
-    use_force_explore: force LEFT/RIGHT actions during early training for LC exploration.
-    rss_cfg_per_phase: per-phase RSS config (None = no RSS for that phase). Overrides train_rss_config.
-    force_explore_per_phase: per-phase ForceExplore toggle.
-    custom_phase_plan: override auto-built phase plan. List of {"name", "timesteps", "env_config"} dicts.
-    """
-    _set_seed(seed)
-
-    rss_config = None
-    train_rss_config = None
-    if use_rss:
-        rss_params = dict(RSS_CONFIG)
-        if rss_overrides:
-            rss_params.update(rss_overrides)
-        rss_config = RSSConfig(**rss_params)
-
-        train_rss_params = dict(rss_params)
-        if train_rss_overrides:
-            train_rss_params.update(train_rss_overrides)
-        train_rss_config = RSSConfig(**train_rss_params)
-
-    if custom_phase_plan is not None:
-        phase_plan = custom_phase_plan
-    else:
-        phase_plan = _build_phase_plan(total_timesteps, use_curriculum)
-    target_env_cfg = _merge_env_config()
-
-    # Create collector with eval env builder pointing to target config
-    collector = MetricsCollector(
-        eval_env_builder=lambda: _build_single_env(target_env_cfg, rss_config=rss_config),
-        reward_window=REWARD_WINDOW,
-        n_eval_episodes=N_EVAL_EPISODES,
-        eval_freq_steps=EVAL_FREQ_STEPS,
-        eval_seed_base=seed + 30000,
-        rss_config=rss_config,
-        verbose=0,
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Use a reduced-fidelity training environment; never label it as a final result.",
     )
+    args = parser.parse_args()
+    print(train(args.timesteps, args.seed, args.output, not args.no_safety, args.quick))
 
-    model = None
-    for i, phase in enumerate(phase_plan):
-        # Per-phase RSS config
-        if rss_cfg_per_phase is not None and i < len(rss_cfg_per_phase):
-            phase_rss = rss_cfg_per_phase[i]
-        else:
-            phase_rss = train_rss_config
 
-        # Per-phase ForceExplore toggle
-        if force_explore_per_phase is not None and i < len(force_explore_per_phase):
-            phase_force = force_explore_per_phase[i]
-        else:
-            phase_force = use_force_explore
-
-        rss_label = "no RSS" if phase_rss is None else "RSS"
-        fe_label = "+FE" if phase_force else ""
-        print(f"  [{phase['name']}] {phase['timesteps']} steps "
-              f"(vehicles={phase['env_config']['vehicles_count']}, "
-              f"density={phase['env_config']['vehicles_density']}, "
-              f"{rss_label}{fe_label})")
-        model = _train_phase(model, phase, seed, n_envs, device,
-                            phase_rss, collector, verbose, log_dir,
-                            use_blocked_penalty=use_blocked_penalty,
-                            use_force_explore=phase_force)
-
-    # Final evaluation
-    collector.run_final_evaluation(lambda: _build_single_env(target_env_cfg, rss_config=rss_config))
-
-    # Save model
-    save_dir = Path(model_dir) / f"{exp_name}_seed{seed}"
-    save_dir.mkdir(parents=True, exist_ok=True)
-    save_path = save_dir / "final_model"
-    model.save(str(save_path))
-
-    # Also save the last eval env's evaluate_policy stats for logging
-    metrics = collector.metrics.to_dict()
-    metrics["model_path"] = str(save_path) + ".zip"
-
-    return metrics
+if __name__ == "__main__":
+    main()

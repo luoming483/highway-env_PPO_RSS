@@ -1,6 +1,3 @@
-"""PPO reinforcement learning expert module."""
+"""Optional PPO residual around the game-theoretic longitudinal nominal."""
 
-from .train import run_training
-from .wrappers import BlockedPenaltyWrapper, ForceExploreWrapper
-
-__all__ = ["run_training", "ForceExploreWrapper", "BlockedPenaltyWrapper"]
+__all__: list[str] = []

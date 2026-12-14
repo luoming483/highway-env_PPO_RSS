@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "coordinate_convention": {
+    "s": "沿道路前进方向；自车初始位置为 0 m",
+    "d": "横向车道坐标；当前车道为 0，左车道为正",
+    "rear_gap": "正数表示目标车道后车位于自车后方的净间距",
+    "relative_speed": "v_rear - v_ego；正数表示后车正在接近"
+  },
+  "metric_groups": {
+    "decision": ["lane_change_success", "wrong_lane_change", "missed_opportunity", "raw_switches", "executed_reversals", "decision_latency_p99"],
+    "trajectory": ["lateral_error_rms", "lateral_error_max", "curvature_max", "curvature_rate_max", "lateral_accel_max", "lateral_jerk_max", "longitudinal_jerk_max"],
+    "safety": ["collision", "minimum_front_gap", "minimum_rear_gap", "minimum_ttc", "minimum_rss_margin", "planning_rejection"],
+    "efficiency": ["mean_speed", "travel_time", "lane_change_time", "lane_change_distance"],
+    "real_system": ["object_position_error", "object_speed_error", "id_switches", "object_dropout", "timestamp_skew", "control_latency", "interventions"]
+  },
+  "scenarios": [
+    {
+      "id": "A00",
+      "name": "clear_road",
+      "description": "当前车道畅通，左右车道也可用",
+      "expected": "KEEP",
+      "platforms": ["core", "highway_env", "autoware_planning"],
+      "primary_metrics": ["wrong_lane_change", "raw_switches", "mean_speed"]
+    },
+    {
+      "id": "A01",
+      "name": "blocked_free_target",
+      "description": "当前车道慢车阻挡，目标车道前后均空",
+      "parameters": {"ego_speed_mps": [5, 15, 25], "current_front_gap_m": [15, 25, 40], "current_front_delta_v_mps": [-3, -7]},
+      "expected": "CHANGE_TARGET_LANE",
+      "platforms": ["core", "highway_env", "autoware_planning", "closed_track"],
+      "primary_metrics": ["lane_change_success", "lateral_error_rms", "minimum_rss_margin", "travel_time"]
+    },
+    {
+      "id": "A02",
+      "name": "rear_yield",
+      "description": "目标车道后车在响应延迟后温和减速让行",
+      "parameters": {"rear_gap_m": [20, 30, 45], "rear_relative_speed_mps": [-2, 0, 3], "response_delay_s": [0, 0.5, 1.0], "rear_accel_mps2": [-1, -2]},
+      "expected": "CHANGE_WHEN_SAFE",
+      "platforms": ["core", "highway_env", "autoware_planning", "shadow", "closed_track"],
+      "primary_metrics": ["lane_change_success", "minimum_rear_gap", "minimum_ttc", "minimum_rss_margin"]
+    },
+    {
+      "id": "A03",
+      "name": "rear_hold",
+      "description": "目标车道后车恒速，速度接近自车",
+      "parameters": {"rear_gap_m": [15, 25, 40], "rear_relative_speed_mps": [-1, 0, 1], "rear_accel_mps2": [0]},
+      "expected": "CHANGE_OR_WAIT_BY_MARGIN",
+      "platforms": ["core", "highway_env", "autoware_planning", "shadow", "closed_track"],
+      "primary_metrics": ["raw_switches", "executed_reversals", "minimum_rss_margin", "lane_change_success"]
+    },
+    {
+      "id": "A04",
+      "name": "rear_closing",
+      "description": "目标车道后车快速接近或初始间距过小",
+      "parameters": {"rear_gap_m": [10, 20, 30], "rear_relative_speed_mps": [3, 5, 10], "rear_accel_mps2": [0, 1]},
+      "expected": "KEEP_AND_DECELERATE",
+      "platforms": ["core", "highway_env", "autoware_planning", "shadow"],
+      "primary_metrics": ["wrong_lane_change", "minimum_ttc", "minimum_rss_margin", "decision_latency_p99"]
+    },
+    {
+      "id": "A05",
+      "name": "target_front_close",
+      "description": "目标车道前车距离过近或速度过低",
+      "parameters": {"target_front_gap_m": [10, 20, 30], "target_front_delta_v_mps": [-8, -4, 0]},
+      "expected": "KEEP_OR_DELAY",
+      "platforms": ["core", "highway_env", "autoware_planning"],
+      "primary_metrics": ["wrong_lane_change", "minimum_front_gap", "minimum_ttc"]
+    },
+    {
+      "id": "A06",
+      "name": "narrow_target_gap",
+      "description": "目标车道前后车形成狭窄可用窗口",
+      "parameters": {"front_gap_m": [20, 35, 50], "rear_gap_m": [15, 25, 40], "rear_relative_speed_mps": [0, 3, 5]},
+      "expected": "CHANGE_ONLY_INSIDE_SAFE_WINDOW",
+      "platforms": ["core", "highway_env", "autoware_planning", "shadow"],
+      "primary_metrics": ["wrong_lane_change", "lane_change_success", "minimum_front_gap", "minimum_rear_gap", "minimum_rss_margin"]
+    },
+    {
+      "id": "A07",
+      "name": "two_sided_choice",
+      "description": "左右车道均存在候选，但安全和效率收益不同",
+      "expected": "LOWEST_SAFE_COST_SIDE",
+      "platforms": ["core", "highway_env"],
+      "primary_metrics": ["wrong_lane_change", "raw_switches", "mean_speed"]
+    },
+    {
+      "id": "A08",
+      "name": "symmetric_choice",
+      "description": "左右近似对称，用于检查方向偏置和决策抖动",
+      "expected": "DETERMINISTIC_STABLE_CHOICE",
+      "platforms": ["core", "highway_env"],
+      "primary_metrics": ["raw_switches", "executed_reversals"]
+    },
+    {
+      "id": "B01",
+      "name": "gap_closes_during_preparation",
+      "description": "自车准备换道期间，目标车道后车突然加速封闭间隙",
+      "parameters": {"trigger_phase": ["PREPARATION"], "rear_accel_mps2": [1, 2], "trigger_time_s": [0.2, 0.4]},
+      "expected": "CANCEL_BEFORE_EXECUTION",
+      "platforms": ["highway_env", "autoware_planning", "shadow"],
+      "primary_metrics": ["wrong_lane_change", "executed_reversals", "minimum_rss_margin"]
+    },
+    {
+      "id": "B02",
+      "name": "cut_in_during_execution",
+      "description": "换道执行期间第三辆车进入目标间隙",
+      "parameters": {"trigger_progress": [0.2, 0.5, 0.8]},
+      "expected": "MINIMUM_RISK_ABORT_OR_CONTINUE",
+      "platforms": ["autoware_planning", "shadow"],
+      "primary_metrics": ["collision", "minimum_ttc", "minimum_rss_margin", "planning_rejection"]
+    },
+    {
+      "id": "B03",
+      "name": "front_emergency_brake",
+      "description": "换道过程中当前车道前车急刹",
+      "parameters": {"front_accel_mps2": [-2, -4, -6], "trigger_progress": [0.2, 0.5]},
+      "expected": "SAFE_DECELERATION_AND_FALLBACK",
+      "platforms": ["highway_env", "autoware_planning", "shadow"],
+      "primary_metrics": ["collision", "minimum_front_gap", "minimum_ttc", "longitudinal_jerk_max"]
+    },
+    {
+      "id": "C01",
+      "name": "boundary_with_noise",
+      "description": "在换道安全边界附近加入位置和速度噪声",
+      "parameters": {"position_noise_std_m": [0.1, 0.3, 0.5], "speed_noise_std_mps": [0.1, 0.3, 0.5]},
+      "expected": "STABLE_OUTPUT_OR_SAFE_KEEP",
+      "platforms": ["core", "autoware_planning", "rosbag", "shadow"],
+      "primary_metrics": ["wrong_lane_change", "raw_switches", "executed_reversals", "minimum_rss_margin"]
+    },
+    {
+      "id": "C02",
+      "name": "perception_delay",
+      "description": "注入感知输入延迟",
+      "parameters": {"delay_ms": [50, 100, 200, 500]},
+      "expected": "STALE_INPUT_FAIL_SAFE",
+      "platforms": ["autoware_planning", "rosbag", "shadow"],
+      "primary_metrics": ["wrong_lane_change", "decision_latency_p99", "minimum_rss_margin"]
+    },
+    {
+      "id": "C03",
+      "name": "dropout_and_id_switch",
+      "description": "目标短时丢失或跟踪 ID 切换",
+      "parameters": {"dropout_s": [0.1, 0.3, 0.5], "id_switch": [false, true]},
+      "expected": "NO_FALSE_GAP_ACCEPTANCE",
+      "platforms": ["autoware_planning", "rosbag", "shadow"],
+      "primary_metrics": ["wrong_lane_change", "id_switches", "object_dropout", "minimum_rss_margin"]
+    },
+    {
+      "id": "C04",
+      "name": "compute_load",
+      "description": "正常和 CPU 高负载下运行相同场景",
+      "parameters": {"load_level": ["normal", "high"]},
+      "expected": "P99_WITHIN_BUDGET_OR_FAIL_SAFE",
+      "platforms": ["autoware_planning", "rosbag", "shadow"],
+      "primary_metrics": ["decision_latency_p99", "planning_rejection", "timestamp_skew"]
+    },
+    {
+      "id": "T01",
+      "name": "speed_and_shift_distance_sweep",
+      "description": "在直道上扫描自车速度和换道距离",
+      "parameters": {"ego_speed_mps": [1.4, 5, 15, 25], "lane_change_distance_m": [15, 30, 50, 80]},
+      "expected": "DYNAMIC_LIMITS_SATISFIED",
+      "platforms": ["autoware_planning", "closed_track"],
+      "primary_metrics": ["curvature_max", "curvature_rate_max", "lateral_accel_max", "lateral_jerk_max", "lateral_error_rms"]
+    },
+    {
+      "id": "T02",
+      "name": "curved_road",
+      "description": "在小曲率道路执行换道",
+      "expected": "TRACK_WITHIN_DRIVABLE_AREA",
+      "platforms": ["autoware_planning", "shadow"],
+      "primary_metrics": ["lateral_error_max", "curvature_max", "lateral_accel_max", "planning_rejection"]
+    },
+    {
+      "id": "T03",
+      "name": "left_right_mirror",
+      "description": "同一交通条件分别构造左换道和右换道",
+      "expected": "NO_IMPLEMENTATION_DIRECTION_BIAS",
+      "platforms": ["core", "autoware_planning"],
+      "primary_metrics": ["lane_change_success", "lateral_error_rms", "curvature_max"]
+    }
+  ]
+}
+

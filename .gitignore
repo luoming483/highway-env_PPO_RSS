@@ -14,6 +14,7 @@ env/
 .idea/
 .vscode/
 .claude/
+.agents/
 
 # Training outputs
 results/
@@ -37,3 +38,12 @@ Thumbs.db
 
 # Local document-generation scratch data
 _batch_content.json
+
+/archive/
+*.docx
+*.pptx
+*.xlsx
+~$*
+*.tmp
+*.bak
+*.log
