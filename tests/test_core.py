@@ -15,6 +15,24 @@ from simulation.monte_carlo import run_monte_carlo
 from simulation.scenarios import validation_scenarios
 
 
+class PlatformBoundaryTests(unittest.TestCase):
+    def test_core_imports_only_stdlib_and_core(self):
+        import ast
+        from pathlib import Path
+        import sys
+
+        for path in (Path(__file__).resolve().parents[1] / "core").rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf8"))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and not node.level:
+                    modules = [node.module]
+                else:
+                    continue
+                for module in modules:
+                    self.assertIn(module.split(".")[0], sys.stdlib_module_names | {"core"}, path)
+
+
 class DynamicsTests(unittest.TestCase):
     def test_propagate_stops_without_reversing(self):
         position, speed = propagate(0.0, 2.0, -4.0, 1.0, 35.0)
@@ -125,10 +143,8 @@ class SolverTests(unittest.TestCase):
 
     def test_research_target_speed_is_25_mps(self):
         from core.config import GameConfig
-        from ppo.config import RESIDUAL_REWARD_CONFIG
 
         self.assertEqual(GameConfig().desired_speed, 25.0)
-        self.assertEqual(RESIDUAL_REWARD_CONFIG["desired_speed"], 25.0)
 
 
 class FsmTests(unittest.TestCase):
@@ -238,90 +254,19 @@ class LongitudinalRlBoundaryTests(unittest.TestCase):
             (True, False),
         )
 
-    def test_pilot_gate_rejects_efficiency_loss(self):
-        from tools.summarize_residual_pilot import acceptance_gates
-
-        gates = acceptance_gates(
-            collision_increase=0.0,
-            ttc_decrease=0.0,
-            jerk_increase_fraction=-0.25,
-            p95_jerk_increase_fraction=-0.10,
-            yaw_rate_increase_fraction=-0.10,
-            mean_speed_delta=-0.51,
-            intervention_fraction=0.01,
-            non_neutral_fraction=0.30,
-        )
-        self.assertFalse(gates["mean_speed"])
-        self.assertFalse(all(gates.values()))
-
-    def test_pilot_gate_accepts_comfort_gain_without_speed_loss(self):
-        from tools.summarize_residual_pilot import acceptance_gates
-
-        gates = acceptance_gates(
-            collision_increase=0.0,
-            ttc_decrease=0.0,
-            jerk_increase_fraction=-0.08,
-            p95_jerk_increase_fraction=-0.06,
-            yaw_rate_increase_fraction=-0.07,
-            mean_speed_delta=-0.10,
-            intervention_fraction=0.01,
-            non_neutral_fraction=0.10,
-        )
-        self.assertTrue(all(gates.values()), gates)
-
-    def test_residual_reward_prefers_safe_smooth_efficiency_gain(self):
-        from ppo.config import RESIDUAL_REWARD_CONFIG
-        from ppo.residual_env import shape_residual_reward
-
-        neutral, _ = shape_residual_reward(
-            speed_after=20.0,
-            actual_accel=0.0,
-            previous_actual_accel=0.0,
-            yaw_rate=0.0,
-            safety_intervened=False,
-            crashed=False,
-            dt=0.5,
-            weights=RESIDUAL_REWARD_CONFIG,
-        )
-        efficient, _ = shape_residual_reward(
-            speed_after=20.5,
-            actual_accel=0.0,
-            previous_actual_accel=0.0,
-            yaw_rate=0.0,
-            safety_intervened=False,
-            crashed=False,
-            dt=0.5,
-            weights=RESIDUAL_REWARD_CONFIG,
-        )
-        unsafe, components = shape_residual_reward(
-            speed_after=20.5,
-            actual_accel=2.0,
-            previous_actual_accel=0.0,
-            yaw_rate=0.2,
-            safety_intervened=True,
-            crashed=True,
-            dt=0.5,
-            weights=RESIDUAL_REWARD_CONFIG,
-        )
-        self.assertGreater(efficient, neutral)
-        self.assertLess(unsafe, neutral)
-        self.assertLess(components["safety_penalty"], 0.0)
-        self.assertLess(components["jerk_penalty"], 0.0)
-        self.assertLess(components["yaw_rate_penalty"], 0.0)
-    def test_ppo_has_no_lateral_authority(self):
-        from ppo.config import ENV_CONFIG
-
-        action = ENV_CONFIG["action"]
-        self.assertTrue(action["longitudinal"])
-        self.assertFalse(action["lateral"])
-
-    def test_residual_actions_do_not_include_lateral_commands(self):
-        from ppo.config import RESIDUAL_ACTIONS
-
-        self.assertEqual(
-            RESIDUAL_ACTIONS,
-            ("SLOWER_RESIDUAL", "NEUTRAL_RESIDUAL", "FASTER_RESIDUAL"),
-        )
+    def test_every_residual_preserves_game_maneuver_and_safe_set(self):
+        solver = StackelbergLaneChange()
+        for scenario in validation_scenarios():
+            decision = solver.solve(scenario.scene)
+            for action in ResidualAction:
+                with self.subTest(case=scenario.name, action=action):
+                    command = GameRlLongitudinalFusion().select(decision, action)
+                    self.assertEqual(command.maneuver, decision.maneuver)
+                    safe = decision.safe_accelerations(decision.maneuver)
+                    if safe:
+                        self.assertIn(command.target_accel, safe)
+                    else:
+                        self.assertTrue(command.safety_intervened)
 
     def test_unsafe_faster_residual_is_projected_to_game_safe_set(self):
         def score(acceleration, safe, cost):
@@ -353,6 +298,11 @@ class LongitudinalRlBoundaryTests(unittest.TestCase):
             dt=0.5,
             observed_accel=0.0,
         )
+        emergency = GameRlLongitudinalFusion().select(
+            decision, ResidualAction.FASTER, dt=0.1, observed_accel=2.0,
+        )
+        self.assertTrue(emergency.safety_overrode_jerk)
+        self.assertIn(emergency.target_accel, emergency.safe_accelerations)
         self.assertEqual(command.requested_accel, 1.0)
         self.assertEqual(command.target_accel, 0.0)
         self.assertTrue(command.safety_intervened)

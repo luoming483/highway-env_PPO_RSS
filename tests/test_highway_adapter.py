@@ -32,7 +32,7 @@ class HighwayExecutionTests(unittest.TestCase):
             ]:
                 preview, maneuver, _ = policy.execution_plan(decision, 1, 0.5, preview=True)
                 self.assertEqual(maneuver.name, active)
-                action = policy.act(env, dt=0.5)
+                action = policy.act(env, dt=0.5, residual_action=1)
                 info = policy.last_info
                 self.assertEqual(info["game_maneuver"], "LEFT")
                 self.assertEqual(info["fsm_state"], state)
@@ -55,8 +55,6 @@ class HighwayAdapterSmokeTests(unittest.TestCase):
             self.skipTest("optional highway-env dependencies are not installed")
 
         from adapters.highway_env import HighwayGamePolicy, build_scene
-        from ppo.config import RESIDUAL_REWARD_CONFIG
-        from ppo.residual_env import wrap_game_residual
 
         env = gym.make("highway-v0", config={"duration": 2, "policy_frequency": 2})
         try:
@@ -76,38 +74,30 @@ class HighwayAdapterSmokeTests(unittest.TestCase):
         finally:
             env.close()
 
-        residual_env = gym.make(
-            "highway-v0",
-            config={
-                "duration": 2,
-                "policy_frequency": 2,
-                "action": {"type": "DiscreteMetaAction", "longitudinal": True, "lateral": True},
-            },
-        )
-        residual_env = wrap_game_residual(
-            residual_env,
-            reward_config=RESIDUAL_REWARD_CONFIG,
-        )
-        try:
-            observation, _ = residual_env.reset(seed=42)
-            self.assertEqual(residual_env.action_space.n, 3)
-            self.assertEqual(observation.shape, residual_env.observation_space.shape)
-            self.assertGreater(observation.shape[-1], 8)
-            _, neutral_reward, _, _, info = residual_env.step(1)
-            self.assertIn("fused_target_accel", info)
-            self.assertIn("longitudinal_speed_reference", info)
-            self.assertIn("safe_accelerations", info)
-            self.assertIn("rl_effective_residual_action", info)
-            self.assertIn("residual_gate_intervened", info)
-            self.assertIn("reward_jerk_penalty", info)
-            self.assertIn("reward_yaw_rate_penalty", info)
-            self.assertIn("yaw_rate", info)
-            self.assertIn("reward_shaped", info)
-            self.assertIn("reward_total", info)
-            self.assertAlmostEqual(neutral_reward, info["reward_total"])
-            self.assertAlmostEqual(neutral_reward, info["reward_shaped"])
-        finally:
-            residual_env.close()
+    def test_ppo_passes_only_longitudinal_weights_to_game(self):
+        import numpy as np
+        from ppo.multilane_env import MultiLaneWeightEnv, weights
+
+        env = MultiLaneWeightEnv()
+        self.addCleanup(env.close)
+        self.assertEqual(env.action_space.shape, (3,))
+        for action in ([1., -1., 0.], [-1., 1., 1.]):
+            obs, _ = env.reset(seed=42)
+            self.assertTrue(env.observation_space.contains(obs))
+            world = env.world
+            with patch.object(world.game, "plan", wraps=world.game.plan) as plan, \
+                    patch.object(world.fsm, "update", wraps=world.fsm.update) as update:
+                env.step(action)
+            self.assertEqual(update.call_count, 2)
+            self.assertEqual(plan.call_count, 2)
+            for call in plan.call_args_list:
+                np.testing.assert_array_equal(call.args[4], weights(action))
+                self.assertTrue((call.args[4] > 0).all())
+                self.assertAlmostEqual(sum(call.args[4]), 1.5)
+            self.assertIsNone(world.locked)
+        for invalid in ([1., 0., 0., 1.], [0., float("nan"), 1.]):
+            with self.assertRaises(ValueError):
+                env.step(invalid)
 
 
 if __name__ == "__main__":

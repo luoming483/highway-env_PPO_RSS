@@ -41,6 +41,14 @@ class StackelbergLaneChange:
             feasible = [candidate for candidate in candidates if candidate.safe]
             scores[maneuver] = min(feasible or candidates, key=_candidate_order)
 
+        return self.select(scores, candidate_scores)
+
+    def select(
+        self,
+        scores: dict[Maneuver, CandidateScore],
+        candidate_scores: dict[Maneuver, tuple[CandidateScore, ...]],
+    ) -> GameDecision:
+        """Choose among scored actions, including optional trajectory candidates."""
         keep = scores.get(Maneuver.KEEP)
         safe_scores = [score for score in scores.values() if score.safe and isfinite(score.total_cost)]
         if not safe_scores:
@@ -102,6 +110,7 @@ class StackelbergLaneChange:
         rear: VehicleState,
         ego_accel: float,
         rear_accel: float,
+        preferred_headway: float | None = None,
     ) -> float:
         cfg = self.config
         ego_s, ego_v = ego.s, ego.speed
@@ -109,11 +118,15 @@ class StackelbergLaneChange:
         min_time = float("inf")
         max_deficit = 0.0
         collision = 0.0
+        preference_cost = 0.0
         for step in range(1 + max(1, round(cfg.horizon / cfg.dt))):
             if step:
                 ego_s, ego_v = propagate(ego_s, ego_v, ego_accel, cfg.dt, cfg.speed_limit)
                 rear_s, rear_v = propagate(rear_s, rear_v, rear_accel, cfg.dt, cfg.speed_limit)
             gap = ego_s - rear_s - 0.5 * (ego.length + rear.length)
+            if preferred_headway is not None and step:
+                desired = 2.0 + preferred_headway * rear_v
+                preference_cost += (max(0., desired - gap) / desired)**2
             min_time = min(min_time, ttc(gap, rear_v - ego_v))
             required = rear_safe_distance(ego_v, rear_v, cfg)
             max_deficit = max(
@@ -130,6 +143,7 @@ class StackelbergLaneChange:
             + cfg.follower_weight_safety * (max_deficit**2 + ttc_deficit**2)
             + cfg.follower_weight_efficiency * speed_cost
             + cfg.follower_weight_comfort * comfort
+            + preference_cost / max(1, round(cfg.horizon / cfg.dt))
         )
 
     def _joint_cost(

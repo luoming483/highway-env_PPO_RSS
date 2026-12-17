@@ -125,6 +125,8 @@ class HighwayGamePolicy:
         return allow_slower, allow_faster, nominal_jerk
 
     def reset(self) -> None:
+        if hasattr(self.solver, "reset"):
+            self.solver.reset()
         self.fsm.reset()
         self.longitudinal_fusion.reset()
         self._origin_lane = None

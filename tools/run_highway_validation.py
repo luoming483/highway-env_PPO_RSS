@@ -139,7 +139,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 123, 456, 789, 1011])
     parser.add_argument("--densities", type=float, nargs="+", default=[0.7, 1.0, 1.3])
-    parser.add_argument("--json", type=Path, default=Path("runs/highway_validation.json"))
+    parser.add_argument("--json", type=Path, default=ROOT / "runs/validation/highway_validation.json")
     args = parser.parse_args()
     rows = [
         run_episode(policy, seed, density)
