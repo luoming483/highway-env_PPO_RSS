@@ -1,4 +1,5 @@
 """Finite Bayesian filter for effective IDM desired time headway (SI units)."""
+from bisect import bisect_left
 from dataclasses import dataclass
 from math import exp, isclose, isfinite, log, sqrt
 from typing import Iterable
@@ -16,11 +17,17 @@ class Following:
             raise ValueError("Expected nonnegative speeds and positive net gap")
 
 
-def idm(state: Following, headway: float, free_speed: float = 30.) -> float:
-    """Behavioral acceleration, independent of the planner's RSS constraints."""
+def desired_gap(state: Following, headway: float, *, braking: float = 2.) -> float:
+    if not isfinite(braking) or braking <= 0:
+        raise ValueError("Expected a finite positive IDM braking coefficient")
     v = state.speed
-    desired = 2 + max(0., v * headway + v * (v - state.lead_speed) / (2 * sqrt(1.5 * 2)))
-    return max(-5., 1.5 * (1 - (v / free_speed) ** 4 - (desired / state.gap) ** 2))
+    return 2 + max(0., v * headway + v * (v - state.lead_speed) / (2 * sqrt(1.5 * braking)))
+
+
+def idm(state: Following, headway: float, free_speed: float = 30., *, braking: float = 2.) -> float:
+    """Behavioral acceleration, independent of the planner's RSS constraints."""
+    desired = desired_gap(state, headway, braking=braking)
+    return max(-5., 1.5 * (1 - (state.speed / free_speed) ** 4 - (desired / state.gap) ** 2))
 
 
 @dataclass(frozen=True)
@@ -47,8 +54,30 @@ class Belief:
         return zip(self.headways, self.weights)
 
 
+def headway_boundaries(centers: tuple[float, ...]) -> tuple[float, ...]:
+    """Midpoints between ordered representatives of the reporting classes."""
+    if (not centers or any(not isfinite(t) or t <= 0 for t in centers)
+            or any(a >= b for a, b in zip(centers, centers[1:]))):
+        raise ValueError("Expected strictly increasing positive headways")
+    return tuple((a+b)/2 for a, b in zip(centers, centers[1:]))
+
+
+def group_headways(belief: Belief, centers: tuple[float, ...] = Belief().headways) -> Belief:
+    """Sum all probability mass in each class before any coverage selection.
+
+    An exact midpoint belongs to the shorter class. This preserves class
+    probabilities, not the original distribution's mean or conditional speeds.
+    """
+    edges = headway_boundaries(centers)
+    weights = [0.] * len(centers)
+    for headway, probability in belief.items():
+        weights[bisect_left(edges, headway)] += probability
+    return Belief(centers, tuple(weights))
+
+
 def infer(history: Iterable[tuple[Following, float]], prior: Belief = Belief(),
-          sigma: float = 1.5, *, free_speeds: tuple[float, ...] | None = None) -> Belief:
+          sigma: float = 1.5, *, free_speeds: tuple[float, ...] | None = None,
+          braking: tuple[float, ...] | None = None) -> Belief:
     """Each pair contains a past state and its subsequently observed mean acceleration."""
     if not isfinite(sigma) or sigma <= 0:
         raise ValueError("Invalid acceleration noise")
@@ -57,12 +86,18 @@ def infer(history: Iterable[tuple[Following, float]], prior: Belief = Belief(),
     if len(free_speeds) != len(prior.headways) or any(
             v <= 0 or not isfinite(v) for v in free_speeds):
         raise ValueError("One positive free speed per hypothesis required")
+    if braking is None:
+        braking = (2.,)*len(prior.headways)
+    if len(braking) != len(prior.headways) or any(
+            b <= 0 or not isfinite(b) for b in braking):
+        raise ValueError("One positive IDM braking coefficient per hypothesis required")
     scores = [log(p) if p else -float("inf") for p in prior.weights]
     for state, observed in history:
         if not isfinite(observed):
             raise ValueError("Invalid observation")
         for i, h in enumerate(prior.headways):
-            scores[i] -= 0.5 * ((observed - idm(state, h, free_speeds[i])) / sigma)**2
+            expected = idm(state, h, free_speeds[i], braking=braking[i])
+            scores[i] -= 0.5 * ((observed - expected) / sigma)**2
     top = max(scores)
     # Numerical underflow must not silently remove a hypothesis from hard checks.
     masses = [max(1e-300, exp(s - top)) if p else 0. for s, p in zip(scores, prior.weights)]

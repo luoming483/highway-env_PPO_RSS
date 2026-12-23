@@ -8,6 +8,7 @@ import numpy as np
 
 from core.behavior import Belief, Following, infer
 from core.cutin import HORIZON, ResponseFit
+from core.headway import INTERVAL, WINDOW, HeadwayModel
 from .model import DT, LENGTH, T, Motion
 from .response import Response
 
@@ -40,15 +41,17 @@ def response_path(car, onset, delay, command):
 class Calibrated:
     """Per-episode estimator. Never receives a driver's latent IDM parameter."""
 
-    def __init__(self, method, calibration):
+    def __init__(self, method, calibration, *, estimator: HeadwayModel | None = None):
         self.method = method
-        self.prior = Belief(**{k: tuple(v) for k, v in calibration["prior"].items()})
+        self.estimator = estimator
+        self.prior = (estimator.prior if estimator is not None else
+                      Belief(**{k: tuple(v) for k, v in calibration["prior"].items()}))
         self.belief = self.prior
         self.fit = ResponseFit(**calibration["fit"])
-        self.sigma = calibration["sigma"]
+        self.sigma = estimator.sigma if estimator is not None else calibration["sigma"]
         self.ridge = np.asarray(calibration["ridge"])
         self.free_speeds = None
-        self.history = deque(maxlen=11)
+        self.history = deque(maxlen=WINDOW+1 if estimator is not None else 11)
         self.max_shift = 0.
         self.acceleration = 0.
 
@@ -59,7 +62,8 @@ class Calibrated:
             self.history.clear()
             self.belief, self.acceleration = self.prior, 0.
             return
-        if self.history and abs(t-self.history[-1][0]-.5) > 1e-6:
+        interval = INTERVAL if self.estimator is not None else .5
+        if self.history and abs(t-self.history[-1][0]-interval) > 1e-6:
             self.history.clear()
         self.history.append((t, Following(car.v, front.v, gap)))
         states = [s for _, s in self.history]
@@ -67,11 +71,14 @@ class Calibrated:
         for a, b in zip(states, states[1:]):
             # During the Chapter 3 speed dip the measurement is an interval
             # mean. Approximate its IDM input at the observed midpoint.
-            state = a if self.free_speeds is None else Following(
+            state = a if self.estimator is not None or self.free_speeds is None else Following(
                 (a.speed+b.speed)/2, (a.lead_speed+b.lead_speed)/2, (a.gap+b.gap)/2)
-            pairs.append((state, (b.speed-a.speed)/.5))
+            pairs.append((state, (b.speed-a.speed)/interval))
         if self.method != "prior":
-            self.belief = infer(pairs, self.prior, self.sigma, free_speeds=self.free_speeds)
+            if self.estimator is None:
+                self.belief = infer(pairs, self.prior, self.sigma, free_speeds=self.free_speeds)
+            else:
+                self.belief = self.estimator.estimate(pairs)
             self.max_shift = max(self.max_shift, abs(self.belief.mean-self.prior.mean))
         self.acceleration = float(np.mean([a for _, a in pairs[-3:]])) if pairs else 0.
 

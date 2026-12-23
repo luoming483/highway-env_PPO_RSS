@@ -25,7 +25,7 @@ def objective(car, desired=DEFAULT_DES):
     return q, rhs
 
 
-def qp(car, box, obstacles, reference=None, desired=DEFAULT_DES):
+def qp(car, box, obstacles, reference=None, desired=DEFAULT_DES, *, cost_terms=None):
     """Each obstacle has an explicit order (+1 ahead, -1 behind) during overlap."""
     q, rhs = objective(car, desired)
     constraints, bounds = [LIMITS], [rhs]
@@ -47,6 +47,12 @@ def qp(car, box, obstacles, reference=None, desired=DEFAULT_DES):
         hessian = Q + (1/desired**2 - 1/DEFAULT_DES**2)*(V.T @ V)/len(T)
     if reference is not None:
         q = -2*np.full(4, reference)
+    if cost_terms is not None:
+        if reference is not None:
+            raise ValueError("Reference tracking and weight adaptation are separate controls")
+        # Cost-only substitution. All four-interval feasibility checks above,
+        # including the acceleration increment limits, remain in force.
+        hessian, q = cost_terms
     result = minimize(lambda u: u@hessian@u + q@u, np.zeros(4), jac=lambda u: 2*hessian@u + q,
                       method="SLSQP", bounds=[(-3., 2.)]*4,
                       constraints={"type": "ineq", "fun": lambda u: b-a@u, "jac": lambda u: -a},

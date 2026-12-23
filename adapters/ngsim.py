@@ -70,8 +70,55 @@ def extract(df):
                      history, states[-1], float(v[i, -1]))
 
 
-def cut_ins(df):
-    """Rear stays in lane. Its new leader crosses from an adjacent lane at frame f."""
+def crossing_state(previous, vehicle, leader, frame):
+    """Estimate the state at f using smoothed positions only through f-5.
+
+    The centred 11-frame filter then uses raw samples no later than f. The new
+    leader was in a different lane, so look it up by identity, not pair index.
+    """
+    states = []
+    for car in (vehicle, leader):
+        # Require the left edge of the earliest smoothing window too.
+        keys = [(car, k) for k in range(frame-15, frame-4)]
+        try:
+            past = previous.loc[keys, ["Global_Time", "Local_Y", "v_Length"]]
+        except KeyError:
+            return None
+        now = previous.at[(vehicle, frame), "Global_Time"]
+        if not np.array_equal(past.Global_Time.to_numpy(), now-100*np.arange(15, 4, -1)):
+            return None
+        y = past.Local_Y.to_numpy()*FT
+        v = (y[-1]-y[-6])/.5
+        states.append((y[-1]+.5*v, v, past.v_Length.iloc[-1]*FT))
+    (rear, v, _), (front, lv, length) = states
+    gap = front-rear-length
+    if not (0 <= v <= 40 and 0 <= lv <= 40 and 0 < gap <= 120 and length > 0):
+        return None
+    return Following(v, lv, gap)
+
+
+def cutin_lead_accel(indexed, leader, frame):
+    """Use smoothed positions f-15, f-10 and f-5, with full left support."""
+    try:
+        past = indexed.loc[[(leader, f) for f in range(frame-20, frame-4)], ["Global_Time", "Local_Y"]]
+        now = indexed.at[(leader, frame), "Global_Time"]
+    except KeyError:
+        return None
+    if not np.array_equal(past.Global_Time.to_numpy(), now-100*np.arange(20, 4, -1)):
+        return None
+    y = past.Local_Y.to_numpy()*FT
+    previous, current = np.diff(y[[5, 10, 15]])/.5
+    if not (0 <= current <= 40 and 0 <= previous <= 40):
+        return None
+    return (current-previous)/.5
+
+
+def cut_ins(df, *, causal=False):
+    """Rear stays in lane. Its new leader crosses from an adjacent lane at frame f.
+
+    The default reproduces the archived offline experiment. With causal=True
+    only event selection and the target can use post-crossing measurements.
+    """
     pairs, group = separate_pairs(df)
     previous = df.set_index(["Vehicle_ID", "Frame_ID"])
     if not previous.index.is_unique:
@@ -92,18 +139,26 @@ def cut_ins(df):
             continue
         # Before f, Local_Y_lead belongs to a different car. Use the new
         # leader's own trajectory for the speed at the crossing.
-        lead_start = previous.Local_Y.get((leader, frame - 5))
-        if lead_start is None:
-            continue
+        if causal:
+            state = crossing_state(previous, int(row.Vehicle_ID), leader, frame)
+            if state is None:
+                continue
+        else:
+            lead_start = previous.Local_Y.get((leader, frame - 5))
+            if lead_start is None:
+                continue
+            v = (rear_y[i] - rear_y[i - 5]) / .5
+            lv = (lead_y[i] - lead_start * FT) / .5
+            if not (0 <= v <= 40 and 0 <= lv <= 40 and gap[i] <= 120):
+                continue
+            state = Following(v, lv, gap[i])
         indices = np.arange(i - 56, i - 5, 5)
         speeds = (rear_y[indices] - rear_y[indices - 5]) / .5
         front = (lead_y[indices] - lead_y[indices - 5]) / .5
-        v = (rear_y[i] - rear_y[i - 5]) / .5
-        lv = (lead_y[i] - lead_start * FT) / .5
         target = (rear_y[i + 16] - rear_y[i + 11]) / .5
-        if (not all(0 <= x <= 40 for x in (*speeds, *front, v, lv, target))
-                or max(gap[indices]) > 120 or gap[i] > 120):
+        if (not all(0 <= x <= 40 for x in (*speeds, *front, target))
+                or max(gap[indices]) > 120):
             continue
         history = tuple((Following(s, l, g), a) for s, l, g, a in
                         zip(speeds, front, gap[indices], np.diff(speeds) / .5))
-        yield Window(int(row.Vehicle_ID), leader, frame, history, Following(v, lv, gap[i]), target)
+        yield Window(int(row.Vehicle_ID), leader, frame, history, state, target)

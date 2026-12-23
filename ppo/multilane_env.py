@@ -29,6 +29,10 @@ class MultiLaneWeightEnv(gym.Env):
     observation_space = gym.spaces.Box(-2., 2., shape=(18,), dtype=np.float32)
     action_space = gym.spaces.Box(-1., 1., shape=(3,), dtype=np.float32)
 
+    def __init__(self, *, estimator=None):
+        super().__init__()
+        self.estimator = estimator
+
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         options = options or {}
@@ -39,7 +43,8 @@ class MultiLaneWeightEnv(gym.Env):
                 self._deck = list(self.np_random.permutation(REGIMES + BRANCHES))
             mode = str(self._deck.pop())
             case = make_case(mode, key) if mode in REGIMES else make_divergent_case(key, mode)
-        self.world = Corridor(case, options.get("mobil", False))
+        self.world = Corridor(case, options.get("mobil", False), estimator=self.estimator,
+                              log=options.get("log"))
         self.last = np.zeros(3)
         self.actions = []
         self.total = 0.

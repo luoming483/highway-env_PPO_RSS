@@ -26,12 +26,12 @@ SUITES = {"nominal": list(product(REGIMES, range(5100, 5130))),
           "divergent": list(product(BRANCHES, range(7100, 7130)))}
 
 
-def rollout(suite, scenario, method, policy=None):
+def rollout(suite, scenario, method, policy=None, *, estimator=None, log=None):
     regime, key = scenario
     case = (make_divergent_case(key, regime) if regime in BRANCHES else
             make_case(regime, key, suite == "shift"))
-    env = MultiLaneWeightEnv()
-    obs, _ = env.reset(options=dict(case=case, mobil=method == MOBIL))
+    env = MultiLaneWeightEnv(estimator=estimator)
+    obs, _ = env.reset(options=dict(case=case, mobil=method == MOBIL, log=log))
     action = np.zeros(3)
     if method == FROZEN:
         action = policy(obs)
@@ -48,8 +48,8 @@ def rollout(suite, scenario, method, policy=None):
             return result, np.asarray(env.world.trace), np.asarray(env.actions)
 
 
-def grid_job(job):
+def grid_job(job, *, estimator=None):
     suite, scenario, index = job
     method = F if index >= 0 else RULE
-    stats, trace, _ = rollout(suite, scenario, method, GRID[index])
+    stats, trace, _ = rollout(suite, scenario, method, GRID[index], estimator=estimator)
     return dict(suite=suite, regime=scenario[0], key=scenario[1], grid=index, **stats), trace

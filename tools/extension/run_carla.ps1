@@ -7,17 +7,28 @@ param(
     [ValidateSet('dx11','dx12')][string]$Renderer = 'dx12',
     [switch]$Town04,
     [switch]$Stress,
+    [ValidateSet('development','holdout','showcase')][string]$Thesis,
     [switch]$NullRhi
 )
 
 $ErrorActionPreference = 'Stop'
 if ($NullRhi -and !$NoRgb) { throw 'NullRhi requires NoRgb' }
+if ($Thesis -and ($Stress -or !$Town04 -or $PSBoundParameters.ContainsKey('Seeds'))) {
+    throw 'Thesis tests use Town04 and their own matched conditions and seeds'
+}
+if ($Thesis -and (($Thesis -eq 'showcase') -eq [bool]$NoRgb)) {
+    throw 'Use NoRgb for thesis development and holdout only. Showcase requires RGB.'
+}
 Push-Location (Join-Path $PSScriptRoot '../..')
 $oldPath = $env:PYTHONPATH
 $server = $null
 $monitor = $null
 try {
     $base = (Resolve-Path 'runs/extension/carla').Path
+    $logs = $base
+    if ($Thesis) {
+        $logs = (New-Item -ItemType Directory -Force -Path "runs/thesis_joint/carla/$Thesis").FullName
+    }
     $dir = Join-Path $base 'server'
     $exe = Join-Path $dir 'CarlaUE4/Binaries/Win64/CarlaUE4-Win64-Shipping.exe'
     $env:PYTHONPATH = (Join-Path $base 'api') + ';' + $oldPath
@@ -34,9 +45,9 @@ try {
     if ($NullRhi) { $flags += '-nullrhi' }
     elseif (!$Windowed) { $flags += '-RenderOffScreen' }
     $server = Start-Process -FilePath $exe -ArgumentList $flags -WorkingDirectory $dir -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput (Join-Path $base 'server.log') -RedirectStandardError (Join-Path $base 'error.log')
+        -RedirectStandardOutput (Join-Path $logs 'server.log') -RedirectStandardError (Join-Path $logs 'error.log')
     Write-Output "CARLA pid $($server.Id) $flags"
-    $monitor = Start-Job -ArgumentList $server.Id,$base -ScriptBlock {
+    $monitor = Start-Job -ArgumentList $server.Id,$logs -ScriptBlock {
         param($serverId,$location)
         $file = Join-Path $location "resources_$serverId.csv"
         'time,pid,dedicated_MiB,working_MiB' | Set-Content -Path $file
@@ -63,6 +74,9 @@ try {
     if ($NoRgb) { $cli += '--no-rgb' }
     if ($Town04) { $cli += '--town04' }
     if ($Stress) { $cli += '--stress' }
+    if ($Thesis) {
+        $cli = @('-B','-u','-m','tools.thesis.transfer','--private-port',$Port,'--batch',$Thesis)
+    }
     python @cli
     if ($LASTEXITCODE -ne 0) { throw 'Trial failed. See CARLA logs.' }
 } finally {

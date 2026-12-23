@@ -12,6 +12,7 @@ from adapters.ngsim import COLUMNS, after_boundary, cut_ins, extract
 from core.behavior import Belief, Following, idm, infer, credible_belief
 from tools.chapter2.fetch_us101 import acquire
 from tools.chapter2.run_behavior_validation import predict
+from tools.chapter2.synthetic_following import synthetic
 from tools.journal import Journal, grid, title, paired, holm, COLORS, BLUE, SLATE, RED, TEAL, AMBER
 
 SOURCE = ROOT/"runs/chapter2/data"
@@ -143,29 +144,6 @@ def convergence(j):
     axes[-1, 1].legend(loc="center right", ncol=2)
     pd.DataFrame(rows).to_csv(j.data/"convergence.csv", index=False)
     j.save(fig, "fig2_2_online_bayesian_convergence")
-
-
-def synthetic():
-    """Unseen continuous T, varying IDM free speed and a moving lead. Euler at 50 ms."""
-    rng = np.random.default_rng(2620)
-    for _ in range(600):
-        h, free = rng.uniform(.65, 2.25), rng.uniform(28., 34.)
-        v, gap, phase = rng.uniform(19, 26), rng.uniform(20, 46), rng.uniform(0, 6)
-        history = []
-        for i in range(192):
-            lead = 23.+2.*sin(phase+.04*min(i, 160))
-            s = Following(v, lead, gap)
-            if i == 160:
-                current = s
-            if i < 160 and i%10 == 0:
-                start = s
-            desired = 2+max(0., v*h+v*(v-lead)/(2*np.sqrt(3.)))
-            a = max(-5., 1.5*(1-(v/free)**4-(desired/gap)**2))
-            gap += (lead-v)*.05-.5*a*.05**2
-            v += a*.05
-            if i < 160 and i%10 == 9:
-                history.append((start, (v-start.speed)/.5, rng.normal()))
-        yield h, current, v, history
 
 
 def recovery(j):

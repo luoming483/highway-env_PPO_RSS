@@ -1,5 +1,6 @@
 """Development-only selection, then three independent, final-policy-only PPO runs."""
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import json
 from time import perf_counter
 
@@ -8,8 +9,8 @@ from tools.chapter4.common import (DATA, DEV, GRID, OUT, SEEDS, STEPS, OURS, Mul
 from ppo.multilane_env import weights
 
 
-def benchmark():
-    env = MultiLaneWeightEnv()
+def benchmark(*, estimator=None):
+    env = MultiLaneWeightEnv(estimator=estimator)
     env.reset(seed=900)
     t = perf_counter()
     for _ in range(200):
@@ -21,19 +22,20 @@ def benchmark():
     return value
 
 
-def development():
+def development(*, estimator=None, out=OUT, workers=12):
     import pandas as pd
-    with ProcessPoolExecutor(max_workers=12) as pool:
-        rows = [row for row, _ in pool.map(grid_job, product(["dev"], DEV, range(-1, len(GRID))))]
+    evaluate = partial(grid_job, estimator=estimator)
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        rows = [row for row, _ in pool.map(evaluate, product(["dev"], DEV, range(-1, len(GRID))))]
     frame = pd.DataFrame(rows)
-    frame.to_csv(DATA/"development.csv", index=False)
+    frame.to_csv(out/"data"/"development.csv", index=False)
     scores = frame.groupby("grid").mean(numeric_only=True)
     print(scores[["completion", "mean_speed", "jerk_rms", "reward"]].to_string(), flush=True)
     safe = scores.query("grid >= 0 and completion == 1 and collisions + gap_violations + ttc_violations == 0")
     return int(safe.reward.idxmax())
 
 
-def train(key):
+def train(key, *, estimator=None, out=OUT, steps=STEPS):
     import pandas as pd
     import torch
     torch.set_num_threads(1)
@@ -42,6 +44,8 @@ def train(key):
     from stable_baselines3.common.vec_env import SubprocVecEnv
     from ppo.stage2_policy import CrossFitBuffer, SquashedPolicy, learning_rate
     from simulation.planning.multilane import LENGTH, REGIMES, BRANCHES
+    data = out/"data"
+    make_env = partial(MultiLaneWeightEnv, estimator=estimator)
 
     class History(BaseCallback):
         def __init__(self):
@@ -49,7 +53,7 @@ def train(key):
             self.curves, self.episodes, self.dev, self.probes = [], [], [], []
             # The first full deck actually used by worker zero, reconstructed
             # with an independent RNG to avoid perturbing training.
-            env = MultiLaneWeightEnv()
+            env = make_env()
             self.panel = []
             for i in range(len(REGIMES + BRANCHES)):
                 env.reset(seed=key if i == 0 else None)
@@ -68,22 +72,23 @@ def train(key):
             balanced = episodes.groupby("regime").mean().mean()
             self.episodes.clear()
             self.curves.append(dict(steps=self.num_timesteps, raw_reward=episodes.reward.mean(), **balanced, **counts))
-            pd.DataFrame(self.curves).to_csv(DATA/f"curve_{key}.csv", index=False)
+            pd.DataFrame(self.curves).to_csv(data/f"curve_{key}.csv", index=False)
             if self.num_timesteps % 8192 == 0:
                 print(key, self.curves[-1], flush=True)
 
         def validate(self):
             self.model.policy.set_training_mode(False)
             for case in self.panel:
-                probe = MultiLaneWeightEnv()
+                probe = make_env()
                 obs, _ = probe.reset(options={"case": case})
                 while not probe.world.done:
                     obs, *_, result = probe.step(self.model.predict(obs, deterministic=True)[0])
                 self.probes.append(dict(steps=self.num_timesteps, **result))
-            pd.DataFrame(self.probes).to_csv(DATA/f"panel_{key}.csv", index=False)
+            pd.DataFrame(self.probes).to_csv(data/f"panel_{key}.csv", index=False)
             for scenario in DEV:
                 result, trace, actions = rollout("dev", scenario, OURS,
-                                                  lambda obs: self.model.predict(obs, deterministic=True)[0])
+                                                  lambda obs: self.model.predict(obs, deterministic=True)[0],
+                                                  estimator=estimator)
                 # Record modulation on independently defined traffic windows.
                 free, constrained = [], []
                 for row, u in zip(trace[::2], actions):
@@ -95,12 +100,12 @@ def train(key):
                     elif row[3] < 27.:
                         free.append(u)
                 modulation = {}
-                for group, data in (("free", free), ("blocked", constrained)):
-                    if data:
-                        modulation.update(zip((group+"_"+s for s in "vaj"), np.mean(weights(data), axis=0)))
+                for group, values in (("free", free), ("blocked", constrained)):
+                    if values:
+                        modulation.update(zip((group+"_"+s for s in "vaj"), np.mean(weights(values), axis=0)))
                 self.dev.append(dict(steps=self.num_timesteps, regime=scenario[0], key=scenario[1],
                                      **result, **modulation))
-            pd.DataFrame(self.dev).to_csv(DATA/f"dev_{key}.csv", index=False)
+            pd.DataFrame(self.dev).to_csv(data/f"dev_{key}.csv", index=False)
 
         def _on_rollout_start(self):
             if self.num_timesteps % 8192 == 0:
@@ -109,14 +114,14 @@ def train(key):
         def _on_training_end(self):
             self.validate()
 
-    env = SubprocVecEnv([MultiLaneWeightEnv]*4, start_method="spawn")
+    env = SubprocVecEnv([make_env]*4, start_method="spawn")
     try:
         model = PPO(SquashedPolicy, env, seed=key, device="cpu", n_steps=1024, batch_size=256,
                     n_epochs=10, learning_rate=learning_rate, gamma=.96, gae_lambda=.55, ent_coef=.002,
                     vf_coef=.05, rollout_buffer_class=CrossFitBuffer,
                     policy_kwargs=dict(net_arch=[64, 64], activation_fn=torch.nn.Tanh, log_std_init=-.6))
-        model.learn(total_timesteps=STEPS, callback=History())
-        model.save(OUT/"models"/f"ppo_{key}")
+        model.learn(total_timesteps=steps, callback=History())
+        model.save(out/"models"/f"ppo_{key}")
         print("Saved final policy", key, model.num_timesteps, flush=True)
         return model.num_timesteps
     finally:

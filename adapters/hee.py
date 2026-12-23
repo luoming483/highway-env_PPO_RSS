@@ -65,6 +65,27 @@ def project(df, marks):
     return out
 
 
+def cutin_lead_accel(indexed, leader, frame):
+    """Estimate acceleration of the incoming car from two trailing speed windows.
+
+    indexed is projected per-video data keyed by (objectid, frameid). The
+    incoming car still occupied the adjacent lane at the earlier observation.
+    """
+    step = 13
+    try:
+        past = indexed.loc[[(leader, f) for f in range(frame-2*step, frame+1)], ["s", "lane"]]
+    except KeyError:
+        return None
+    if len(past) != 2*step+1 or past.lane.eq(0).any():
+        return None
+    s = past.s.to_numpy()
+    current = 2*s[-1]-s[-13]-s[-14]
+    previous = 2*s[-14]-s[-26]-s[-27]
+    if not (0 <= current <= 40 and 0 <= previous <= 40):
+        return None
+    return (current-previous)/(step/FPS)
+
+
 def paired_rows(df):
     """Measure speeds from trailing 0.5 s displacement, interpolating the half frame."""
     df = df.sort_values(['objectid', 'frameid']).copy()

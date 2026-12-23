@@ -78,3 +78,38 @@ class WindowTests(unittest.TestCase):
         self.assertAlmostEqual(w.history[-1][0].gap, 70 * FT)
         df.loc[df.Vehicle_ID == 3, "Lane_ID"] = 2
         self.assertFalse(list(cut_ins(df)))
+
+    def test_cut_in_smoothed_observation_cutoff(self):
+        import numpy as np
+        from scipy.signal import savgol_filter
+        from adapters.ngsim import cut_ins
+
+        def smoothed(change):
+            df = self.data(True)
+            df["Local_Y"] = df.Local_Y.astype(float)
+            future = (df.Vehicle_ID == 1) & (df.Frame_ID > 70)
+            df.loc[future, "Local_Y"] += change*(df.Frame_ID[future]-70)
+            df["Local_Y"] = df.groupby("Vehicle_ID").Local_Y.transform(
+                lambda x: savgol_filter(x, 11, 2))
+            return df
+
+        base, = cut_ins(smoothed(0.), causal=True)
+        for change in np.random.default_rng(18).uniform(-.5, .5, 20):
+            df = smoothed(change)
+            alternative, = cut_ins(df, causal=True)
+            offline, = cut_ins(df)
+            self.assertEqual(alternative.current, base.current)
+            self.assertEqual(alternative.history, base.history)
+            self.assertNotAlmostEqual(alternative.target_speed, base.target_speed)
+            self.assertNotAlmostEqual(offline.current.speed, base.current.speed)
+
+    def test_extrapolate_new_leader_and_reject_missing_history(self):
+        from adapters.ngsim import cut_ins, FT
+        df = self.data(True)
+        new = df.Vehicle_ID == 3
+        df.loc[new, "Local_Y"] += df.Frame_ID[new]-70
+        window, = cut_ins(df, causal=True)
+        self.assertAlmostEqual(window.current.lead_speed, 40*FT)
+        self.assertAlmostEqual(window.current.gap, 35*FT)
+        incomplete = df[~(new & df.Frame_ID.eq(60))]
+        self.assertFalse(list(cut_ins(incomplete, causal=True)))

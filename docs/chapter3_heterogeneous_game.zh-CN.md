@@ -1,5 +1,13 @@
 # 第三章　异质主从博弈与轨迹规划
 
+> **当前论文版本**　参见[五章联合验证与复现说明](thesis_joint/README.zh-CN.md)及[本章正文](thesis_joint/chapter3.zh-CN.md)。本页下文保留早期实验和当时的进度，不能与新留出集直接合并。
+
+[第二、三章联合实验](unified_headway.zh-CN.md)将同一组六点后验合并为三类后再按 85% 筛选。新实验使用 `UNIFIED`，原 `OURS` 继续复现下文的三点结果。两者的求解、响应时机和安全检查一致。
+
+[固定六点的校准对照](headway_calibration.zh-CN.md)另用 `RECALIBRATED` 在 320 个留出场景中复核。两种六点配置均覆盖了全部首轮真实类别，校准版首选判对次数少了 10 次，出现中止的场景多了 1 个。当前保留原联合配置。
+
+新增[驾驶风格概率覆盖与时距对照实验](coverage_study.zh-CN.md)。两批共 320 个场景，每个场景比较 10 种方法。原实验的 85% 设置及自车代价函数保持不变，补充结果单独存放。
+
 从仓库根目录复核已保存的试验。第二章图表应已同步。规划器优先读取 `runs/chapter2/data/cutin.json`，没有本地结果时读取 `simulation/planning/us101_calibration.json` 中的冻结参数。
 
 ```powershell

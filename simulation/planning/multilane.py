@@ -1,5 +1,5 @@
 """Chapter 4. Causal, three-lane, receding-horizon corridor experiment (SI)."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import pi, sin, sqrt
 from random import Random
 
@@ -7,9 +7,10 @@ import numpy as np
 from scipy.optimize import minimize
 
 from core import FsmConfig, LaneChangeFsm, Maneuver
-from core.behavior import Following, credible_belief
+from core.behavior import Belief, Following, credible_belief, group_headways
 from core.fsm import LaneChangeState
 from core.game import StackelbergLaneChange
+from core.headway import HeadwayModel
 from core.types import CandidateScore
 from .calibrated import Calibrated, calibration
 from .model import (DT, GAP, LENGTH, S, T, TARGET, TTC, V, Car, Lateral, Motion,
@@ -18,6 +19,7 @@ from .planner import D, idm_accel, observed_forecast
 from .response import follower
 
 LANES = (1.75, 5.25, 8.75)
+FOLLOW_BAND = 2.4
 ROAD, DES, LIMIT, CYCLE = 960., 28., 48., .5
 BASE = (1., .25, .25)
 BRANCHES = ("open_release", "platoon_bottleneck", "aggressive_window")
@@ -229,9 +231,13 @@ def nearby(cars, idx, x):
     return front, rear
 
 
-def lead(cars, idx, car):
+def leader(cars, idx, car):
     f, _ = nearby(cars, idx, car.s+.00001)
-    return f.car if f else Car(car.s+10000., DES)
+    return (f.car, f.vid) if f else (Car(car.s+10000., DES), None)
+
+
+def lead(cars, idx, car):
+    return leader(cars, idx, car)[0]
 
 
 def abort_path(locked, now):
@@ -247,19 +253,42 @@ class Choice:
     ttc: float
 
 
+@dataclass
+class CorridorLog:
+    """Optional record of weights received by the solver and actual response queries."""
+    plans: list = field(default_factory=list)
+    responses: dict[tuple[float, int], tuple[Belief, Belief]] = field(default_factory=dict)
+
+
 class CorridorGame(StackelbergLaneChange):
     """Only measured traffic states and their posteriors enter the game."""
-    def __init__(self, traffic, mobil=False):
+    def __init__(self, traffic, mobil=False, *, estimator: HeadwayModel | None = None,
+                 log: CorridorLog | None = None):
         super().__init__()
-        self.models = {c.vid: Calibrated("continuous", calibration()) for c in traffic}
+        self.models = {c.vid: Calibrated("continuous", calibration(), estimator=estimator) for c in traffic}
+        self.leaders = {}
+        self.log = log
         self.mobil = mobil
 
     def observe(self, now, cars, ego, y):
         for c in cars:
-            front = lead(cars, c.idx, c.car)
-            if abs(y-LANES[c.idx]) < 1.75 and c.car.s < ego.s < front.s:
-                front = ego
-            self.models[c.vid].observe(now, Scene(ego, c.car, front, front))
+            model = self.models[c.vid]
+            front, ident = leader(cars, c.idx, c.car)
+            # Keep the old centreline rule for archived policy replay. Shared
+            # inference follows the simulator's actual vehicle-following band.
+            band = FOLLOW_BAND if model.estimator is not None else 1.75
+            if abs(y-LANES[c.idx]) < band and c.car.s < ego.s < front.s:
+                front, ident = ego, "ego"
+            if model.estimator is not None:
+                if self.leaders.get(c.vid) != ident:
+                    model.history.clear()  # No acceleration interval can straddle a change of leader.
+                self.leaders[c.vid] = ident
+            model.observe(now, Scene(ego, c.car, front, front))
+
+    def support(self, vid):
+        model = self.models[vid]
+        classes = group_headways(model.belief) if model.estimator is not None else model.belief
+        return credible_belief(classes, .85)
 
     def responses(self, rear, trajectory, box, path, now):
         model = self.models[rear.vid]
@@ -268,7 +297,11 @@ class CorridorGame(StackelbergLaneChange):
         state = Following(rear.car.v, max(0., trajectory.v[k]),
                           max(.01, trajectory.x[k]-rear.car.s-rear.car.v*T[k]-LENGTH))
         intrusion = T[np.flatnonzero(relative.active(TARGET))[0]]
-        for h, p in credible_belief(model.belief, .85).items():
+        support = self.support(rear.vid)
+        if self.log is not None:
+            # Repeated candidate solves at the same instant use exactly the same evidence.
+            self.log.responses[now, rear.vid] = (model.belief, support)
+        for h, p in support.items():
             pref = model.fit.command(state, h, model.acceleration)
             yield p, follower(rear.car, trajectory, relative, headway=h,
                               onset_s=intrusion if h <= .9 else max(0., path.start+.4-now), command=pref)
@@ -336,6 +369,8 @@ class CorridorGame(StackelbergLaneChange):
         return Choice(path, u, cost, check.gap, check.ttc)
 
     def plan(self, ego, cars, idx, now, weights, locked=None, allowed=True):
+        if self.log is not None:
+            self.log.plans.append((now, *weights))
         paths = [(KEEP, Lateral(now, LANES[idx], LANES[idx]))]
         if locked:
             move = KEEP if locked.target == LANES[idx] else LEFT if locked.target > LANES[idx] else RIGHT
@@ -385,9 +420,9 @@ def measure(trace, subdivisions=20):
 
 
 class Corridor:
-    def __init__(self, case, mobil=False):
+    def __init__(self, case, mobil=False, *, estimator=None, log=None):
         self.case, self.ego, self.idx, self.cars = case, case.ego, case.idx, case.traffic
-        self.game = CorridorGame(self.cars, mobil)
+        self.game = CorridorGame(self.cars, mobil, estimator=estimator, log=log)
         self.fsm = LaneChangeFsm(CONFIG)
         self.locked = None
         self.now, self.y, self.jerk = -4., LANES[self.idx], 0.
@@ -411,7 +446,8 @@ class Corridor:
         for c in self.cars:
             car = c.car
             front = lead(self.cars, c.idx, car)
-            follows = car.s < e.s < front.s and min(abs(self.y-LANES[c.idx]), abs(yend-LANES[c.idx])) < 2.4
+            follows = (car.s < e.s < front.s and
+                       min(abs(self.y-LANES[c.idx]), abs(yend-LANES[c.idx])) < FOLLOW_BAND)
             if c.driver:
                 acc = idm_accel(car, e if follows else front, c.style, c.free_speed)
             else:

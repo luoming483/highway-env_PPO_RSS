@@ -72,7 +72,8 @@ def configure(world, rgb):
     print('Road ready', world.get_settings(), flush=True)
 
 
-def evaluate(carla, world, road, case, method, out, rgb, variant=None):
+def evaluate(carla, world, road, case, method, out, rgb, variant=None, *,
+             cost_policy=None, plan_log=None, events=None):
     seed = case[1]
     name = f'{seed}_{method}'
     experiment = None
@@ -91,7 +92,8 @@ def evaluate(carla, world, road, case, method, out, rgb, variant=None):
         print('Initial state', name, scene, flush=True)
         t0 = time.perf_counter()
         result, rows = run(history, case[-1], method, calibration(), plant=fleet,
-                           experiment=experiment, refinement={'guard':GUARD,'dual':DUAL}.get(variant))
+                           experiment=experiment, refinement={'guard':GUARD,'dual':DUAL}.get(variant),
+                           cost_policy=cost_policy, plan_log=plan_log, events=events)
         elapsed = time.perf_counter()-t0
         # Flush pending collision events after the final logged tick.
         fleet.flush()
@@ -108,7 +110,7 @@ def evaluate(carla, world, road, case, method, out, rgb, variant=None):
     return dict(seed=seed, method=method, variant=variant, status=result['status'], completed=result['completed'],
                 safe_finish=result['status']=='finished' and check.safe and not contacts,
                 order=result['order'], aborts=result['aborts'], duration=result['time'],
-                speed=result['speed'], gap=check.gap, ttc=check.ttc, collision=check.collision,
+                speed=result['speed'], jerk=result['jerk'], gap=check.gap, ttc=check.ttc, collision=check.collision,
                 sensor_contact_frames=contacts, ticks=len(log), rgb_frames=fleet.frames,
                 wall_seconds=elapsed, ticks_per_second=len(log)/elapsed,
                 rms_y=np.sqrt(np.mean((log.y-log.ref_y)**2)), max_y=(log.y-log.ref_y).abs().max(),

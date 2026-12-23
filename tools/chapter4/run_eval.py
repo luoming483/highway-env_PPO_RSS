@@ -8,12 +8,13 @@ from simulation.planning.multilane import measure, GAP, TTC
 
 
 @lru_cache(maxsize=3)
-def actor(key):
+def actor(key, out=OUT):
     import torch
     torch.set_num_threads(1)
     from stable_baselines3 import PPO
-    model = PPO.load(OUT/"models"/f"ppo_{key}", device="cpu")
-    assert model.num_timesteps == STEPS
+    model = PPO.load(out/"models"/f"ppo_{key}", device="cpu")
+    if model.num_timesteps != STEPS:
+        raise ValueError("Only a final PPO policy can enter evaluation")
     return lambda obs: model.predict(obs, deterministic=True)[0]
 
 
