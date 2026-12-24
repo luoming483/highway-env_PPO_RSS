@@ -37,7 +37,7 @@ US-101 连续跟车 10,019 个窗口来自 1,257 辆车，速度和位移平均�
 
 ## 追溯实验数字
 
-仓库附有本轮的[六点辨识配置](evidence/profile.json)、[开发集排序](evidence/ranking.csv)、[留出集分组指标](evidence/holdout_summary.csv)和[第二至五章联合验收结果](evidence/verification.json)。下载这些文件即可查阅各组结果。重新执行验收脚本还需要下表中的本地实验归档。
+仓库附有本轮的[六点辨识配置](../../runs/thesis_joint/profile.json)、[开发集排序](../../runs/thesis_joint/ranking.csv)、[留出集分组指标](../../runs/thesis_joint/holdout_summary.csv)和[第二至五章联合验收结果](../../runs/thesis_joint/verification.json)。下载这些文件即可查阅各组结果。重新执行验收脚本还需要下表中的本地实验归档。
 
 下表路径相对于仓库根目录。桌面交付目录的“实验依据”另附主要汇总文件。原始交通记录、模型、逐步决策和轨迹留在本机 runs 目录。
 
