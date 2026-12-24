@@ -15,6 +15,11 @@ if __name__ == "__main__":
 
 DESKTOP = Path(os.environ.get("THESIS_OUTPUT_ROOT") or Path.home() / "Desktop" / "key").absolute()
 CHAPTERS = {2: "第二章", 3: "第三章", 4: "第四章"}
+GUIDE_DOCS = {
+    2: "chapter2_behavior_estimation.zh-CN.md",
+    3: "chapter3_heterogeneous_game.zh-CN.md",
+    4: "chapter4_rl_weight_adaptation.zh-CN.md",
+}
 FOLDERS = {"data": "02_数据", "figs": "03_图表", "tables": "04_统计三线表",
            "qa": "05_质检清单", "models": "06_训练模型"}
 MANIFEST = Path(FOLDERS["qa"]) / "manifest.json"
@@ -191,7 +196,8 @@ def payload(chapter):
         files[Path("02_数据/原始数据集路径说明.md")] = raw_note().encode()
     else:
         files[Path("02_数据/轨迹库路径说明.md")] = trace_note(out, chapter).encode()
-    doc, = (ROOT / "docs").glob(f"chapter{chapter}_*.zh-CN.md")
+    doc = ROOT / "docs" / GUIDE_DOCS[chapter]
+    require(doc.is_file(), doc)
     guide = doc.read_text(encoding="utf8") + "\n## 交付文件索引\n\n"
     guide += f"请在仓库 `{ROOT}` 中运行命令。交付代码按仓库相对路径摘录，共用依赖保留在仓库中。"
     guide += "文件哈希见 `05_质检清单/manifest.json`，清单自身除外。图的三个格式按同一文件名归组。\n"
