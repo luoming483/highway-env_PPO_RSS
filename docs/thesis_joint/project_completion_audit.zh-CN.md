@@ -12,7 +12,7 @@
 
 | 章节 | 已完成内容 | 证据 | 当前判断 |
 |---|---|---|---|
-| 第二章 | 在线贝叶斯六点时距后验、三类风格合并、1.6 s 纵向预测、US-101 和 HEE 留出检验、十篇文献综述 | `runs/thesis_joint/profile.json`、`verification.json`、`docs/thesis_joint/chapter2_literature10.zh-CN.md`、桌面13页 Word | 正文和实验可用。短时距召回在不同跟车模型间不一致，论文中应保留适用范围说明 |
+| 第二章 | 在线贝叶斯六点时距后验、三类风格合并、1.6 s 纵向预测、US-101 和 HEE 留出检验、十篇文献综述 | `runs/thesis_joint/profile.json`、`verification.json`、`docs/thesis_joint/chapter2_literature10.zh-CN.md`、桌面14页正文 Word和独立综述 Word | 正文和实验可用。短时距召回在不同跟车模型间不一致，论文中应保留适用范围说明 |
 | 第三章 | 85% 累计概率响应筛选、前后车角色切换、四段 QP、几何安全、状态机锁定和中止、320 个留出场景 | `verification.json` 的 `game_holdout` 和 `coverage`，`tools.chapter3.verify` | 仿真证据完整。结果应表述为所设场景下的安全和效率验证，不能外推为道路总体性能 |
 | 第四章 | 三个 PPO 随机种子、每个 65,536 步、三项纵向权重、三车道环境、2,320 个留出回合、18.46 万次规划复核 | `verification.json` 的 `training`，`tools.chapter4.verify`，`tools.chapter4.verify_bridge --batch holdout --policy trained` | 训练和安全边界完整。PPO 训练在自建数值环境完成，不能写成在 CARLA 中训练 |
 | 第五章 | 观测误差、延迟、前车制动数值扰动，Town04 CARLA 0.9.16 闭环，128 次跨平台试验，轨迹误差和安全复核 | `runs/thesis_joint/numerical/holdout/summary.csv`、`runs/thesis_joint/carla/holdout/summary.csv`、`docs/thesis_joint/chapter5.zh-CN.md` | 仿真和 CARLA 验证完整。实车试验仍是后续工作 |
@@ -37,7 +37,7 @@
 
 ## 达到毕业要求前的最后事项
 
-1. 将第二章13页最终 Word 与第三至第五章正文统一到学校模板，统一公式、图号、表号、参考文献和目录。
+1. 将第二章14页正文 Word、独立综述 Word 与第三至第五章正文统一到学校模板，统一公式、图号、表号、参考文献和目录。
 2. 由导师确认论文创新点采用“六点后验在换道候选下的响应传递、概率覆盖式博弈筛选、纵向权重闭环调节”这一表述，并检查十篇综述的参考文献编号。
 3. 根据学院要求决定是否开展实车试验。没有实车条件时，正文应明确写成“实车试验列为后续工作”，不能把 CARLA 结果改写成实车结果。
 4. 答辩前固定实验归档哈希，重新运行 `python -m unittest discover -v`、`python tools/run_core_validation.py --samples 1000`、`python tools/run_highway_validation.py` 和本审计中列出的分章验收命令。
